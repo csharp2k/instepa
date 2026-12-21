@@ -108,6 +108,15 @@ eas submit --platform android --profile production
   (USB-connected phone with USB debugging on). This generates the native
   `android/` project (Continuous Native Generation) and installs a
   development build.
+  - Windows long paths: keep the repo where it is (e.g. `E:\repos\instepa`).
+    `plugins/withWindowsLongPaths.js` runs at prebuild on Windows only and
+    caps `CMAKE_OBJECT_PATH_MAX` at 260, so CMake hash-shortens React Native
+    codegen object paths instead of ninja failing with "Filename longer
+    than 260 characters". After updating, regenerate once:
+    `npx expo prebuild --platform android --clean`, then reopen
+    `android/` in Android Studio. If ninja still complains, enable Windows
+    long paths (`LongPathsEnabled=1`, reboot) and install a newer CMake
+    from Android Studio's SDK Manager.
 - iOS local builds require a Mac with Xcode: `npx expo run:ios`
   (simulator) or `npx expo run:ios --device` (iPhone; free Apple ID
   signing works locally with limits, paid account for TestFlight/store).
@@ -151,11 +160,11 @@ Data flows through a repository layer (`src/services/`), selected by env:
   refund state machine, idempotent), `/reminders/due` (T-15 host / T-10
   attendee, localized), badge images + share landing pages `GET /a/:id` / `GET /host/:id`
   (Open Graph/Twitter rich preview + deep-link Join CTA; below).
-- `tests/` — 51 vitest tests: scheduling/timezones/DST, refunds, badge
+- `tests/` — 54 vitest tests: scheduling/timezones/DST, refunds, badge
   truthfulness, earnings ($734.51), membership gating, LiveKit token
   gating/grants, media publish-plan logic, badge PNG/SVG/QR, Stripe
   signature + state machine, API end-to-end, i18n key/placeholder
-  completeness + Intl formatting, deep-link parse/build, landing HTML.
+  completeness + Intl formatting, deep-link parse/build, landing HTML, Windows long-path plugin.
 
 **Real vs stubbed:** domain logic, local API, token signing, webhook state
 machine, reminder math, classroom media client, and badge PNG/SVG are

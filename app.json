@@ -82,7 +82,8 @@
             "ar"
           ]
         }
-      ]
+      ],
+      "./plugins/withWindowsLongPaths.js"
     ],
     "scheme": "instepa",
     "slug": "instepa",
