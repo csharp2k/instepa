@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GestureResponderEvent, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { StatusBar } from 'expo-status-bar';
 import { LANGS, TEMPLATES } from './src/data';
 import { repository, seedState } from './src/services';
-import { SwipeBackTracker, badgeProgress, earningsHelper } from './src/domain';
+import { SWIPE_BACK_EDGE_WIDTH, SwipeBackTracker, badgeProgress, earningsHelper, isSwipeBack } from './src/domain';
 import { Activity, ChatMsg, Lang, Post } from './src/types';
 import { T, money } from './src/theme';
 
@@ -28,12 +29,44 @@ export default function App() {
   };
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
-  // Swipe right = Back, observed non-blockingly on the root view.
-  // Raw touch events bubble up from ScrollViews/cards without responder
-  // negotiation (PanResponder capture lost that negotiation to the
-  // native ScrollView on device, so it never fired in Expo Go).
-  // Scrolling and taps are untouched; Back fires mid-move once the
-  // drag is clearly horizontal. See src/domain/gesture.ts.
+  // Swipe right = Back. Primary path in standalone/dev-client builds is
+  // a native Gesture.Pan restricted to the left edge: it activates only
+  // on a clearly horizontal drag and fails on vertical movement, so
+  // ScrollView scrolling and taps keep working. The raw-touch tracker
+  // below remains as a non-blocking fallback (web / Expo Go); a short
+  // de-dupe window prevents both paths popping history twice for one
+  // physical swipe. See src/domain/gesture.ts for thresholds/tests.
+  const lastSwipeBackAt = useRef(0);
+  const swipeBack = () => {
+    const now = Date.now();
+    if (now - lastSwipeBackAt.current < 700) return;
+    lastSwipeBackAt.current = now;
+    goBackRef.current();
+  };
+  const nativeSwipeFired = useRef(false);
+  const swipeBackGesture = useMemo(() => Gesture.Pan()
+    .runOnJS(true)
+    .hitSlop({ left: 0, width: SWIPE_BACK_EDGE_WIDTH })
+    .activeOffsetX([-10000, 14])
+    .failOffsetY([-18, 18])
+    .maxPointers(1)
+    .onBegin(() => { nativeSwipeFired.current = false; })
+    .onUpdate(e => {
+      if (nativeSwipeFired.current) return;
+      if (isSwipeBack({
+        dx: e.translationX,
+        dy: e.translationY,
+        vx: e.velocityX / 1000, // gesture-handler reports px/s; domain uses px/ms
+        x0: e.absoluteX - e.translationX,
+      })) {
+        nativeSwipeFired.current = true;
+        swipeBack();
+      }
+    })
+    .onFinalize(() => { nativeSwipeFired.current = false; }),
+  // swipeBack/goBack read latest state through refs; gesture is stable.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  []);
   const swipeTracker = useRef(new SwipeBackTracker()).current;
   const touchPoint = (t: { identifier: number; pageX: number; pageY: number; timestamp: number }) =>
     ({ id: t.identifier, x: t.pageX, y: t.pageY, t: t.timestamp });
@@ -42,11 +75,11 @@ export default function App() {
       swipeTracker.touchStart(e.nativeEvent.touches.map(touchPoint)),
     onTouchMove: (e: GestureResponderEvent) => {
       const t = e.nativeEvent.changedTouches[0];
-      if (t && swipeTracker.touchMove(touchPoint(t))) goBackRef.current();
+      if (t && swipeTracker.touchMove(touchPoint(t))) swipeBack();
     },
     onTouchEnd: (e: GestureResponderEvent) => {
       const t = e.nativeEvent.changedTouches[0];
-      if (t && swipeTracker.touchMove(touchPoint(t))) goBackRef.current();
+      if (t && swipeTracker.touchMove(touchPoint(t))) swipeBack();
       swipeTracker.touchEnd();
     },
     onTouchCancel: () => swipeTracker.touchEnd(),
@@ -91,6 +124,8 @@ export default function App() {
   }, [acts, feedTab, onlyLang, lang]);
 
   return (
+    <GestureHandlerRootView style={s.root}>
+    <GestureDetector gesture={swipeBackGesture}>
     <View style={s.root} {...swipeHandlers}>
       <StatusBar style="dark" />
       {screen.kind === 'tabs' && (<>
@@ -122,6 +157,8 @@ export default function App() {
         lang={lang} setLang={setLang} back={goBack}
         badge={(id: string) => navigate({ kind: 'badge', id })} />}
     </View>
+    </GestureDetector>
+    </GestureHandlerRootView>
   );
 }
 

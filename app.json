@@ -1,26 +1,52 @@
 {
   "expo": {
-    "name": "Instepa",
-    "slug": "instepa",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "ios": {
-      "supportsTablet": true
-    },
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
+        "foregroundImage": "./assets/android-icon-foreground.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "package": "com.instepa.app",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ],
+      "predictiveBackGestureEnabled": false,
+      "versionCode": 1
     },
+    "icon": "./assets/icon.png",
+    "ios": {
+      "buildNumber": "1",
+      "bundleIdentifier": "com.instepa.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Instepa uses the camera so hosts and attendees can join live routine classrooms with video.",
+        "NSMicrophoneUsageDescription": "Instepa uses the microphone so hosts and attendees can speak in live routine classrooms and send voice notes.",
+        "NSPhotoLibraryUsageDescription": "Instepa uses your photo library so you can send pictures in classroom conversations and share badges."
+      },
+      "supportsTablet": true
+    },
+    "name": "Instepa",
+    "orientation": "portrait",
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFF8EE"
+        }
+      ]
+    ],
+    "scheme": "instepa",
+    "slug": "instepa",
+    "userInterfaceStyle": "light",
+    "version": "1.0.0",
     "web": {
       "favicon": "./assets/favicon.png"
-    },
-    "scheme": "instepa"
+    }
   }
 }

@@ -1,18 +1,17 @@
 // Swipe-right-as-Back gesture rules (pure, unit-tested).
 //
-// Detection is deliberately NON-BLOCKING: the root view observes raw
-// onTouchStart/onTouchMove/onTouchEnd events, which bubble up from every
-// child (ScrollViews, Pressable cards, badge arrows) without entering
-// responder negotiation. The previous PanResponder capture approach had
-// to win negotiation against the native ScrollView/Pressables; on device
-// (Expo Go) the ScrollView's native pan gesture consumes or cancels the
-// touch before the parent PanResponder is ever granted, so the release
-// handler never fired and swipe-back appeared dead.
+// Two detection paths share these thresholds:
+// 1. Native (standalone / dev-client builds): react-native-gesture-handler
+//    Gesture.Pan restricted to the left edge (hitSlop), activating only on
+//    horizontal drags and failing on vertical movement, so ScrollView
+//    scrolling and taps coexist. App.tsx feeds Pan update events
+//    (translation/velocity/absolute position) into isSwipeBack.
+// 2. Fallback (web / Expo Go): SwipeBackTracker observes raw root-view
+//    touch events non-blockingly. A de-dupe window in App.tsx prevents
+//    both paths popping history twice for one physical swipe.
 //
-// Because we only observe, vertical scrolling and taps are completely
-// untouched. Back triggers as soon as the drag crosses the threshold
-// during onTouchMove — before any possible touch cancellation — rather
-// than waiting for release.
+// Back triggers as soon as the drag crosses the threshold mid-gesture,
+// rather than waiting for release.
 
 export interface SwipeState {
   /** Horizontal distance travelled since touch start (px, + = right). */

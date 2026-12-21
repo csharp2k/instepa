@@ -1,0 +1,39 @@
+{
+    "build": {
+        "development": {
+            "android": {
+                "buildType": "apk"
+            },
+            "developmentClient": true,
+            "distribution": "internal",
+            "ios": {
+                "simulator": false
+            }
+        },
+        "preview": {
+            "android": {
+                "buildType": "apk"
+            },
+            "distribution": "internal",
+            "ios": {
+                "simulator": false
+            }
+        },
+        "production": {
+            "android": {
+                "buildType": "app-bundle"
+            },
+            "autoIncrement": true,
+            "ios": {
+                "simulator": false
+            }
+        }
+    },
+    "cli": {
+        "appVersionSource": "local",
+        "version": ">= 12.0.0"
+    },
+    "submit": {
+        "production": {}
+    }
+}

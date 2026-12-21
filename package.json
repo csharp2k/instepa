@@ -7,10 +7,13 @@
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.121.0",
     "expo": "~58.1.4",
+    "expo-dev-client": "~58.0.23",
+    "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.2",
+    "react-native-gesture-handler": "~3.3.0",
     "react-native-web": "^0.21.4"
   },
   "devDependencies": {
@@ -28,7 +31,12 @@
     "typecheck": "tsc --noEmit",
     "export:web": "expo export --platform web",
     "test": "vitest run",
-    "server": "tsx server/index.ts"
+    "server": "tsx server/index.ts",
+    "start:dev-client": "expo start --dev-client",
+    "build:android:preview": "eas build --platform android --profile preview",
+    "build:ios:preview": "eas build --platform ios --profile preview",
+    "build:android:dev": "eas build --platform android --profile development",
+    "build:ios:dev": "eas build --platform ios --profile development"
   },
   "private": true
 }
