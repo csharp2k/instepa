@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { LANGS, TEMPLATES } from './src/data';
 import { repository, seedState } from './src/services';
-import { badgeProgress, earningsHelper } from './src/domain';
+import { badgeProgress, earningsHelper, isSwipeBack, shouldClaimSwipeBack } from './src/domain';
 import { Activity, ChatMsg, Lang, Post } from './src/types';
 import { T, money } from './src/theme';
 
@@ -17,6 +17,28 @@ type Screen = { kind: 'tabs' } | { kind: 'activity'; id: string } | { kind: 'roo
 export default function App() {
   const [tab, setTab] = useState<Tab>('explore');
   const [screen, setScreen] = useState<Screen>({ kind: 'tabs' });
+  const [history, setHistory] = useState<Screen[]>([]);
+  // Forward navigation pushes the current screen; Back (button or
+  // swipe-right) pops it. Tabs are the root: no history, Back does nothing.
+  const navigate = (next: Screen) => { setHistory(h => [...h, screen]); setScreen(next); };
+  const goBack = () => {
+    if (history.length === 0) return;
+    setScreen(history[history.length - 1]);
+    setHistory(history.slice(0, -1));
+  };
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+  // Swipe right anywhere = Back. Only claims clearly horizontal drags
+  // (see src/domain/gesture.ts), so vertical scrolling/taps are untouched.
+  const swipeBack = useRef(PanResponder.create({
+    // Capture phase: claim horizontal drags before the ScrollView does;
+    // vertical drags return false here and scroll normally.
+    onMoveShouldSetPanResponderCapture: (_e, g) => shouldClaimSwipeBack({ dx: g.dx, dy: g.dy, x0: g.x0 }),
+    onPanResponderRelease: (_e, g) => {
+      if (isSwipeBack({ dx: g.dx, dy: g.dy, vx: g.vx })) goBackRef.current();
+    },
+    onPanResponderTerminate: () => {},
+  })).current;
   const seed = useRef(seedState()).current;
   const [joined, setJoined] = useState<Set<string>>(new Set(seed.joined));
   const [following, setFollowing] = useState<Set<string>>(new Set(seed.following));
@@ -57,36 +79,36 @@ export default function App() {
   }, [acts, feedTab, onlyLang, lang]);
 
   return (
-    <View style={s.root}>
+    <View style={s.root} {...swipeBack.panHandlers}>
       <StatusBar style="dark" />
       {screen.kind === 'tabs' && (<>
         {tab === 'explore' && <Explore feed={feed} feedTab={feedTab} setFeedTab={setFeedTab} onlyLang={onlyLang}
           setOnlyLang={setOnlyLang} lang={lang} nextRoutine={nextRoutine} reminder={reminder} setReminder={setReminder}
           liked={liked} setLiked={setLiked} toggle={toggle}
-          open={(id: string) => setScreen({ kind: 'activity', id })} me={() => setScreen({ kind: 'me' })}
-          joinSession={(id: string) => setScreen({ kind: 'room', id })} />}
+          open={(id: string) => navigate({ kind: 'activity', id })} me={() => navigate({ kind: 'me' })}
+          joinSession={(id: string) => navigate({ kind: 'room', id })} />}
         {tab === 'host' && <Host acts={acts.filter(a => a.mine)} membership={membership}
-          open={(id: string) => setScreen({ kind: 'activity', id })} start={() => setScreen({ kind: 'start' })}
-          me={() => setScreen({ kind: 'me' })} />}
+          open={(id: string) => navigate({ kind: 'activity', id })} start={() => navigate({ kind: 'start' })}
+          me={() => navigate({ kind: 'me' })} />}
         {tab === 'following' && <SimpleList title="Following" acts={acts.filter(a => following.has(a.hostId))}
-          open={(id: string) => setScreen({ kind: 'activity', id })} empty="Follow a host and their routines appear here." />}
+          open={(id: string) => navigate({ kind: 'activity', id })} empty="Follow a host and their routines appear here." />}
         {tab === 'joining' && <Joining acts={acts.filter(a => joined.has(a.id))} nextRoutine={nextRoutine}
-          open={(id: string) => setScreen({ kind: 'activity', id })} joinSession={(id: string) => setScreen({ kind: 'room', id })} />}
-        <TabBar tab={tab} setTab={setTab} start={() => setScreen({ kind: 'start' })} />
+          open={(id: string) => navigate({ kind: 'activity', id })} joinSession={(id: string) => navigate({ kind: 'room', id })} />}
+        <TabBar tab={tab} setTab={setTab} start={() => navigate({ kind: 'start' })} />
       </>)}
       {screen.kind === 'activity' && <ActivityScreen a={byId(screen.id)} joined={joined.has(screen.id)}
         following={following.has(byId(screen.id).hostId)} posts={posts} setPosts={setPosts}
-        back={() => setScreen({ kind: 'tabs' })} onJoin={() => { const joining = !joined.has(screen.id); setJoined(toggle(joined, screen.id)); (joining ? repository.join(screen.id) : repository.exit(screen.id)).catch(() => {}); }}
+        back={goBack} onJoin={() => { const joining = !joined.has(screen.id); setJoined(toggle(joined, screen.id)); (joining ? repository.join(screen.id) : repository.exit(screen.id)).catch(() => {}); }}
         onFollow={() => setFollowing(toggle(following, byId(screen.id).hostId))}
-        joinSession={() => setScreen({ kind: 'room', id: screen.id })} />}
+        joinSession={() => navigate({ kind: 'room', id: screen.id })} />}
       {screen.kind === 'room' && <Room a={byId(screen.id)} chat={chat} setChat={setChat}
-        back={() => setScreen({ kind: 'activity', id: screen.id })} badge={() => setScreen({ kind: 'badge', id: screen.id })} />}
-      {screen.kind === 'badge' && <BadgeScreen a={byId(screen.id)} back={() => setScreen({ kind: 'tabs' })} />}
-      {screen.kind === 'start' && <Start membership={membership} back={() => setScreen({ kind: 'tabs' })}
-        create={(a: Activity) => { setActs([a, ...acts]); repository.createActivity(a).catch(() => {}); setTab('host'); setScreen({ kind: 'tabs' }); }} />}
+        back={goBack} badge={() => navigate({ kind: 'badge', id: screen.id })} />}
+      {screen.kind === 'badge' && <BadgeScreen a={byId(screen.id)} back={goBack} />}
+      {screen.kind === 'start' && <Start membership={membership} back={goBack}
+        create={(a: Activity) => { setActs([a, ...acts]); repository.createActivity(a).catch(() => {}); setTab('host'); setHistory([]); setScreen({ kind: 'tabs' }); }} />}
       {screen.kind === 'me' && <Me acts={acts} joined={joined} membership={membership} setMembership={setMembership}
-        lang={lang} setLang={setLang} back={() => setScreen({ kind: 'tabs' })}
-        badge={(id: string) => setScreen({ kind: 'badge', id })} />}
+        lang={lang} setLang={setLang} back={goBack}
+        badge={(id: string) => navigate({ kind: 'badge', id })} />}
     </View>
   );
 }
