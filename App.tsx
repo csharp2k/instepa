@@ -1,12 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { ACTIVITIES, LANGS, SEED_CHAT, SEED_POSTS, TEMPLATES } from './src/data';
+import { LANGS, TEMPLATES } from './src/data';
+import { repository, seedState } from './src/services';
+import { badgeProgress, earningsHelper } from './src/domain';
 import { Activity, ChatMsg, Lang, Post } from './src/types';
 import { T, money } from './src/theme';
 
-// Instepa MVP — local-state implementation of the full design.
-// Production data: Supabase + LiveKit + Stripe (see README).
+// Instepa MVP — data via repository layer (src/services): local persistence
+// by default, local backend when EXPO_PUBLIC_API_URL is set, Supabase when
+// EXPO_PUBLIC_SUPABASE_URL is set. See README.
 type Tab = 'explore' | 'host' | 'following' | 'joining';
 type Screen = { kind: 'tabs' } | { kind: 'activity'; id: string } | { kind: 'room'; id: string }
   | { kind: 'start' } | { kind: 'me' } | { kind: 'badge'; id: string };
@@ -14,17 +17,33 @@ type Screen = { kind: 'tabs' } | { kind: 'activity'; id: string } | { kind: 'roo
 export default function App() {
   const [tab, setTab] = useState<Tab>('explore');
   const [screen, setScreen] = useState<Screen>({ kind: 'tabs' });
-  const [joined, setJoined] = useState<Set<string>>(new Set(['jog', 'med', 'walk']));
-  const [following, setFollowing] = useState<Set<string>>(new Set(['june', 'maya']));
+  const seed = useRef(seedState()).current;
+  const [joined, setJoined] = useState<Set<string>>(new Set(seed.joined));
+  const [following, setFollowing] = useState<Set<string>>(new Set(seed.following));
   const [liked, setLiked] = useState<Set<string>>(new Set());
-  const [membership, setMembership] = useState<'free' | 'monthly' | 'yearly'>('monthly');
+  const [membership, setMembership] = useState<'free' | 'monthly' | 'yearly'>(seed.membership);
   const [lang, setLang] = useState<Lang>('en');
   const [onlyLang, setOnlyLang] = useState(true);
   const [feedTab, setFeedTab] = useState<'foryou' | 'new' | 'free' | 'paid'>('foryou');
-  const [chat, setChat] = useState<ChatMsg[]>(SEED_CHAT);
-  const [posts, setPosts] = useState<Post[]>(SEED_POSTS);
-  const [acts, setActs] = useState<Activity[]>(ACTIVITIES);
+  const [chat, setChat] = useState<ChatMsg[]>(seed.chat);
+  const [posts, setPosts] = useState<Post[]>(seed.posts);
+  const [acts, setActs] = useState<Activity[]>(seed.activities);
   const [reminder, setReminder] = useState(true);
+
+  const hydrated = useRef(false);
+  useEffect(() => { // load persisted / backend state once
+    repository.load().then(st => {
+      if (!st) return;
+      setActs(st.activities); setJoined(new Set(st.joined)); setFollowing(new Set(st.following));
+      setLiked(new Set(st.liked)); setMembership(st.membership); setLang(st.lang);
+      setChat(st.chat); setPosts(st.posts); hydrated.current = true;
+    }).catch(() => { hydrated.current = true; });
+  }, []);
+  useEffect(() => { // persist on change (after hydration)
+    if (!hydrated.current) return;
+    repository.save({ activities: acts, joined: [...joined], following: [...following], liked: [...liked],
+      membership, lang, timezone: 'America/Vancouver', chat, posts, checkinDays: seed.checkinDays }).catch(() => {});
+  }, [acts, joined, following, liked, membership, lang, chat, posts]);
 
   const byId = (id: string) => acts.find(a => a.id === id)!;
   const toggle = (s: Set<string>, v: string) => { const n = new Set(s); if (n.has(v)) n.delete(v); else n.add(v); return n; };
@@ -57,14 +76,14 @@ export default function App() {
       </>)}
       {screen.kind === 'activity' && <ActivityScreen a={byId(screen.id)} joined={joined.has(screen.id)}
         following={following.has(byId(screen.id).hostId)} posts={posts} setPosts={setPosts}
-        back={() => setScreen({ kind: 'tabs' })} onJoin={() => setJoined(toggle(joined, screen.id))}
+        back={() => setScreen({ kind: 'tabs' })} onJoin={() => { const joining = !joined.has(screen.id); setJoined(toggle(joined, screen.id)); (joining ? repository.join(screen.id) : repository.exit(screen.id)).catch(() => {}); }}
         onFollow={() => setFollowing(toggle(following, byId(screen.id).hostId))}
         joinSession={() => setScreen({ kind: 'room', id: screen.id })} />}
       {screen.kind === 'room' && <Room a={byId(screen.id)} chat={chat} setChat={setChat}
         back={() => setScreen({ kind: 'activity', id: screen.id })} badge={() => setScreen({ kind: 'badge', id: screen.id })} />}
       {screen.kind === 'badge' && <BadgeScreen a={byId(screen.id)} back={() => setScreen({ kind: 'tabs' })} />}
       {screen.kind === 'start' && <Start membership={membership} back={() => setScreen({ kind: 'tabs' })}
-        create={(a: Activity) => { setActs([a, ...acts]); setTab('host'); setScreen({ kind: 'tabs' }); }} />}
+        create={(a: Activity) => { setActs([a, ...acts]); repository.createActivity(a).catch(() => {}); setTab('host'); setScreen({ kind: 'tabs' }); }} />}
       {screen.kind === 'me' && <Me acts={acts} joined={joined} membership={membership} setMembership={setMembership}
         lang={lang} setLang={setLang} back={() => setScreen({ kind: 'tabs' })}
         badge={(id: string) => setScreen({ kind: 'badge', id })} />}
@@ -224,11 +243,12 @@ function Room(p: any) {
 }
 
 function BadgeCard({ a, day }: { a: Activity; day: number }) {
-  const earned = day <= (a.doneDays ?? 0);
+  const progress = badgeProgress(Array.from({ length: a.doneDays ?? 0 }, (_, i) => i + 1), a.days, a.currentDay ?? day);
+  const earned = progress.statuses[day - 1] === 'earned';
   return (<View style={[s.badgeCard, !earned && { opacity: 0.55 }]}>
     <View style={[s.cover, { backgroundColor: a.color, height: 120 }]}><Text style={{ fontSize: 56 }}>{a.emoji}</Text></View>
     <View style={s.medallion}><Text style={{ fontWeight: '900', color: '#7A5200' }}>{earned ? `${day}/${a.days}` : '🔒'}</Text></View>
-    <Text style={s.badgeHead}>{earned ? `Wow, I achieved ${day} of ${a.days}!` : `Day ${day} — not yet earned`}</Text>
+    <Text style={s.badgeHead}>{earned ? `Wow, I achieved ${day} of ${a.days}!` : `Day ${day} — ${progress.statuses[day - 1]}`}</Text>
     <Text style={s.cardTitle}>{a.title}</Text>
     <Text style={s.muted}>with {a.host} and {a.attendees} others</Text>
     <Text style={{ letterSpacing: 3 }}>{Array.from({ length: a.days }, (_, i) => i < day ? '●' : '○').join('')}</Text>
@@ -276,8 +296,7 @@ function Host(p: any) {
 function Start(p: any) {
   const [tpl, setTpl] = useState(TEMPLATES[0]);
   const [attendees, setAttendees] = useState(50);
-  const gross = attendees * tpl.price;
-  const take = gross - (tpl.price > 0 ? 14.99 : 0);
+  const { gross, take } = earningsHelper(attendees, tpl.price, tpl.days);
   return (<ScrollView contentContainerStyle={s.page}>
     <Pressable onPress={p.back}><Text style={s.back}>‹ Back</Text></Pressable>
     <Text style={s.h1}>Start an activity</Text>

@@ -13,13 +13,50 @@ Tagline: *Get in step with your people.*
 npm install
 npm start          # Expo dev server (scan QR with Expo Go)
 npm run web        # web preview
+npm run server     # local backend API on http://localhost:8787 (no accounts)
+npm test           # vitest: domain logic + token gating + refunds + API
 npm run typecheck  # tsc --noEmit
 npm run export:web # static web export (verification)
 ```
 
-No accounts or keys are needed to run the app today: it uses local sample
-data and local state. Domain registration and app-store/project accounts
-were intentionally skipped at this stage.
+No accounts or keys are needed today. Domain registration and
+app-store/project accounts were intentionally skipped at this stage.
+
+## Backend wiring (phase 2)
+
+Data flows through a repository layer (`src/services/`), selected by env:
+
+| Env | Repository | Behavior |
+|---|---|---|
+| *(none)* | `LocalRepository` | Sample data + on-device persistence (AsyncStorage) |
+| `EXPO_PUBLIC_API_URL=http://localhost:8787` | `ApiRepository` | Local backend (`server/`), local fallback offline |
+| `EXPO_PUBLIC_SUPABASE_URL` + `EXPO_PUBLIC_SUPABASE_ANON_KEY` | `SupabaseRepository` | Supabase queries (needs project + auth wiring) |
+
+- `src/domain/` — pure, tested logic shared by app + server: session
+  scheduling (**Live together** vs **In your time**, DST-aware timezone
+  conversion, UTC materialization), exit refund rule (full before session 2,
+  pro-rata after, badge retained), per-day check-in/badge progress
+  (earned/missed/upcoming), earnings helper, paid-membership gating.
+- `server/` — runnable local API (`npm run server`, in-memory store, auth
+  stub via `x-user-id` header): `/health`, `/auth/local`, `/activities`,
+  `/series` (paid series gated by membership, sessions materialized),
+  `/enrollments` + `/enrollments/exit` (refund + badge retained),
+  `/checkins`, `/series/:id/discussion` (open pre-join),
+  `/series/:id/room/messages` (joined/host only, texting always allowed),
+  `/livekit/token` (real HS256 JWT, joined/host only, host `roomAdmin`
+  grants, attendee AV toggle), `/stripe/webhook` (real signature check when
+  `STRIPE_WEBHOOK_SECRET` set; payment/membership/refund state machine,
+  idempotent), `/reminders/due` (T-15 host / T-10 attendee, localized),
+  `/series/:id/badge.svg` (real SVG badge renderer).
+- `tests/` — 22 vitest tests: scheduling/timezones/DST, refunds, badge
+  truthfulness, earnings ($734.51), membership gating, LiveKit token
+  gating/grants, Stripe signature + state machine, API end-to-end.
+
+**Real vs stubbed:** domain logic, local API, token signing, webhook state
+machine, reminder math, and badge SVG are real. Still stubbed pending
+accounts: Supabase project/auth, LiveKit Cloud keys + RN SDK media, Stripe
+account/Connect payouts, push/email delivery, badge PNG/story export +
+storage, app-store billing decision for membership.
 
 ## What's built (local MVP)
 
@@ -68,8 +105,7 @@ Expo app (React Native + TypeScript)
   (never deleted on Exit), payments, follows/likes — with **RLS policies**
   enforcing classroom joined/host-only and open discussion, plus a trigger
   requiring paid membership for paid series.
-- `server/` — stubs with TODOs: `livekit-token.ts` (joined/host-only signed
-  tokens, host grants), `stripe-webhook.ts`, `badge-image.ts`, `reminders.ts`.
+- `server/` — local backend (see "Backend wiring" above).
 - `.env.example` — placeholder keys only.
 
 ## What's stubbed / next steps
