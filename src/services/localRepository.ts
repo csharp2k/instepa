@@ -22,6 +22,7 @@ export function seedState(): AppState {
     activities: ACTIVITIES, joined: ['jog', 'med', 'walk'], following: ['june', 'maya'],
     liked: [], membership: 'monthly', lang: 'en', timezone: 'America/Vancouver',
     chat: SEED_CHAT, posts: SEED_POSTS, checkinDays,
+    onboarding: { done: false, interests: [] }, profile: { name: '', email: '' },
   };
 }
 

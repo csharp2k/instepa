@@ -149,11 +149,13 @@ Data flows through a repository layer (`src/services/`), selected by env:
   room via LiveKit RoomService when configured), `/stripe/webhook` (real
   signature check when `STRIPE_WEBHOOK_SECRET` set; payment/membership/
   refund state machine, idempotent), `/reminders/due` (T-15 host / T-10
-  attendee, localized), badge images (below).
-- `tests/` — 39 vitest tests: scheduling/timezones/DST, refunds, badge
+  attendee, localized), badge images + share landing pages `GET /a/:id` / `GET /host/:id`
+  (Open Graph/Twitter rich preview + deep-link Join CTA; below).
+- `tests/` — 51 vitest tests: scheduling/timezones/DST, refunds, badge
   truthfulness, earnings ($734.51), membership gating, LiveKit token
   gating/grants, media publish-plan logic, badge PNG/SVG/QR, Stripe
-  signature + state machine, API end-to-end.
+  signature + state machine, API end-to-end, i18n key/placeholder
+  completeness + Intl formatting, deep-link parse/build, landing HTML.
 
 **Real vs stubbed:** domain logic, local API, token signing, webhook state
 machine, reminder math, classroom media client, and badge PNG/SVG are
@@ -231,9 +233,24 @@ falling back to text + link share when no backend is configured.
   take; 50 × $14.99 − $14.99 = $734.51), share link, earnings summary.
 - **Money rules in UI**: anyone hosts free; charging requires paid
   membership **$14.99/month or $119.99/year**; first class free on paid series.
-- **International**: preferred language picker (EN/ES/ZH/JA/FR/AR),
-  America/Vancouver time zone, **Live together** vs **In your time** modes,
-  sample ES/ZH/JA activities. (Full string localization + RTL: next step.)
+- **International**: full UI localization EN/ES/ZH/JA/FR/AR (`src/i18n/`,
+  typed keys, placeholder-parity tests), Arabic RTL (I18nManager +
+  root direction + web `dir`), Intl dates/times/numbers/prices,
+  preferred language + time zone persisted and driving Explore filter
+  and times; **Live together** vs **In your time** modes; sample
+  activity content stays in its own language.
+- **Deep links + share landing**: `instepa://a/<id>` (`?badge=n`),
+  `instepa://host/<id>`, and `https://instepa.app/a/<id>` open the right
+  activity/badge/host (cold + warm start, unknown id → Explore + notice);
+  share sheets use the https form; local backend serves `GET /a/:id` and
+  `GET /host/:id` landing HTML with OG/Twitter preview (badge image) and
+  a deep-link Join CTA. Universal/app-link config for instepa.app is in
+  `app.json` (domain not registered yet — links go live with it).
+- **Onboarding**: first-run welcome (two targets, Ana/Maya stories),
+  language + time zone with device auto-detect defaults, wellness
+  interests, optional name/email with guest mode (no account created),
+  lands on Explore with a suggested first routine; skippable, persisted,
+  replayable from Me.
 - Bottom bar: Explore · Host · **big red +** · Following · Joining.
 
 ## Architecture (app → cloud)
@@ -271,8 +288,9 @@ Expo app (React Native + TypeScript)
 4. Stripe Connect host onboarding + payouts; membership billing — **check
    app-store billing rules first** (digital subscription may require IAP or
    web signup).
-5. Cache badge renders in storage + rich link previews for share URLs.
-6. Push/email reminders, full 6-language localization + RTL, moderation,
+5. Cache badge renders in storage; host the share landing pages on the
+   registered domain (rich previews already generated locally).
+6. Push/email reminders, moderation,
    AI starter hosts + host co-pilot, analytics (join→day-1, completion,
    badge share, repeat join, host pay).
 7. Tests (payments, time zones, permissions), security review, store launch.

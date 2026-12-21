@@ -5,6 +5,7 @@ import type { Activity } from '../src/types';
 import { generateBadgePng, generateBadgeSvg, type BadgeFormat } from './badge-image';
 import { issueClassroomToken, livekitRoomService, roomName } from './livekit-token';
 import { dueReminders } from './reminders';
+import { activityLandingHtml, hostLandingHtml } from './landing';
 import { Store } from './store';
 import { handleStripeWebhook, refundOnExit } from './stripe-webhook';
 
@@ -188,6 +189,26 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
     }
     res.writeHead(200, { 'content-type': 'image/svg+xml' });
     return res.end(generateBadgeSvg(a, days, day, { format }));
+  }
+
+
+  // Share landing pages (rich preview for social/email + deep-link CTA).
+  const landing = path.match(/^\/a\/([^/]+)$/);
+  if (method === 'GET' && landing) {
+    const a = mustActivity(store, decodeURIComponent(landing[1]));
+    const origin = process.env.INSTEPA_WEB_URL || `http://${req.headers.host ?? 'localhost:8787'}`;
+    const badgeDay = Number(url.searchParams.get('badge') ?? 0) || undefined;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
+    return res.end(activityLandingHtml(a, { origin, badgeDay }));
+  }
+  const hostPage = path.match(/^\/host\/([^/]+)$/);
+  if (method === 'GET' && hostPage) {
+    const hostId = decodeURIComponent(hostPage[1]);
+    const acts = store.activities.filter(x => x.hostId === hostId);
+    if (!acts.length) return send(res, 404, { error: 'Host not found' });
+    const origin = process.env.INSTEPA_WEB_URL || `http://${req.headers.host ?? 'localhost:8787'}`;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
+    return res.end(hostLandingHtml(hostId, acts[0].host, acts, { origin }));
   }
 
   return send(res, 404, { error: `No route ${method} ${path}` });

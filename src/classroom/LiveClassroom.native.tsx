@@ -27,7 +27,7 @@ export function LiveClassroom(p: LiveClassroomProps) {
     attendeeAvAllowed: p.attendeeAvAllowed, micOn: p.micOn, camOn: p.camOn,
   });
   useEffect(() => {
-    if (!LK) { p.onStatus('error', 'Live media needs a dev-client / standalone build (not Expo Go)'); return; }
+    if (!LK) { p.onStatus('error', 'room.mediaDevBuild'); return; }
     let stopped = false;
     LK.AudioSession.startAudioSession().catch(() => {});
     return () => { if (!stopped) { stopped = true; LK.AudioSession.stopAudioSession().catch(() => {}); } };
@@ -44,7 +44,7 @@ export function LiveClassroom(p: LiveClassroomProps) {
       video={plan.publishVideo}
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
       onConnected={() => p.onStatus('live')}
-      onDisconnected={() => p.onStatus('preview', 'Disconnected from live room')}
+      onDisconnected={() => p.onStatus('preview', 'room.disconnected')}
       onError={(e: Error) => { setFailed(true); p.onStatus('error', e.message); }}
     >
       <RoomStage {...p} plan={plan} />

@@ -12,6 +12,13 @@ export interface AppState {
   chat: ChatMsg[];
   posts: Post[];
   checkinDays: Record<string, number[]>; // activityId -> earned day numbers (badge retained after Exit)
+  onboarding: OnboardingState;
+  profile: { name: string; email: string }; // local-only until accounts exist
+}
+
+export interface OnboardingState {
+  done: boolean;      // completed or skipped the first-run flow
+  interests: string[]; // wellness-wedge picks, e.g. 'meditation'
 }
 
 export interface Repository {

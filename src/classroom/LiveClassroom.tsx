@@ -7,6 +7,6 @@ import type { LiveClassroomProps } from './types';
  * chat/pictures/voice notes still work via room messages.
  */
 export function LiveClassroom(p: LiveClassroomProps) {
-  useEffect(() => { p.onStatus('preview', 'Live media needs the mobile app build'); }, []); // eslint-disable-line
+  useEffect(() => { p.onStatus('preview', 'room.mediaMobile'); }, []); // eslint-disable-line
   return <>{p.fallback}</>;
 }
