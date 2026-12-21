@@ -28,7 +28,8 @@ describe('LiveKit token gating', () => {
       .toThrow(/Join this activity first/);
   });
   it('host-disabled AV removes publish sources but keeps data', () => {
-    const r = issueClassroomToken(store, { userId: 'me', activityId: 'med', attendeeAvAllowed: false }, {});
+    store.roomControls.set('med', { attendeeAvAllowed: false });
+    const r = issueClassroomToken(store, { userId: 'me', activityId: 'med' }, {});
     const v = decode(r.token).video;
     expect(v.canPublish).toBe(false); expect(v.canPublishData).toBe(true);
   });
@@ -93,6 +94,22 @@ describe('local API', () => {
     expect(denied.status).toBe(403);
     const ok = await call('/series', { method: 'POST', body: JSON.stringify({ title: 'Free walk', price: 0 }) }, 'freeloader');
     expect(ok.status).toBe(201); expect(ok.body.sessions).toHaveLength(7);
+  });
+  it('badge.png serves square/story PNG; attendee-av is host-only', async () => {
+    const png = await fetch(`${base}/series/med/badge.png?format=square`, { headers: { 'x-user-id': 'me' } });
+    expect(png.headers.get('content-type')).toContain('image/png');
+    const buf = Buffer.from(await png.arrayBuffer());
+    expect(buf.subarray(1, 4).toString()).toBe('PNG');
+    expect(buf.readUInt32BE(16)).toBe(1080); expect(buf.readUInt32BE(20)).toBe(1080);
+    const story = await fetch(`${base}/badge.png?activityId=med&format=story`, { headers: { 'x-user-id': 'me' } });
+    const sbuf = Buffer.from(await story.arrayBuffer());
+    expect(sbuf.readUInt32BE(20)).toBe(1920);
+    const denied = await call('/livekit/attendee-av', { method: 'POST', body: JSON.stringify({ activityId: 'med', attendeeAvAllowed: false }) });
+    expect(denied.status).toBe(403); // 'me' is attendee in med, not host
+    const ok = await call('/livekit/attendee-av', { method: 'POST', body: JSON.stringify({ activityId: 'pages', attendeeAvAllowed: false }) });
+    expect(ok.body.attendeeAvAllowed).toBe(false);
+    const tok = await call('/livekit/token', { method: 'POST', body: JSON.stringify({ activityId: 'pages' }) });
+    expect(tok.body.role).toBe('host'); expect(tok.body.url).toBeTruthy(); expect(tok.body.room).toContain('instepa-pages');
   });
   it('check-in records per-day progress', async () => {
     const r = await call('/checkins', { method: 'POST', body: JSON.stringify({ activityId: 'jog', day: 7 }) });

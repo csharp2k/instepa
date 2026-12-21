@@ -2,8 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { badgeProgress, validateSeriesPricing } from '../src/domain/rules';
 import { materializeSessions } from '../src/domain/schedule';
 import type { Activity } from '../src/types';
-import { generateBadgeSvg } from './badge-image';
-import { issueClassroomToken } from './livekit-token';
+import { generateBadgePng, generateBadgeSvg, type BadgeFormat } from './badge-image';
+import { issueClassroomToken, livekitRoomService, roomName } from './livekit-token';
 import { dueReminders } from './reminders';
 import { Store } from './store';
 import { handleStripeWebhook, refundOnExit } from './stripe-webhook';
@@ -117,8 +117,43 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
 
   if (method === 'POST' && path === '/livekit/token') {
     return send(res, 200, issueClassroomToken(store, {
-      userId, activityId: json.activityId, sessionDay: json.sessionDay, attendeeAvAllowed: json.attendeeAvAllowed,
+      userId, activityId: json.activityId, sessionDay: json.sessionDay,
     }));
+  }
+
+  // Host-only: enable/disable attendee audio/video. Stored server-side so
+  // new tokens carry the right grants; also pushed to the live room when
+  // a real LiveKit server is configured. Texting stays always allowed.
+  if (method === 'POST' && path === '/livekit/attendee-av') {
+    const a = mustActivity(store, json.activityId);
+    if (!store.isHost(a.id, userId)) return send(res, 403, { error: 'Only the host can change attendee audio/video' });
+    const attendeeAvAllowed = json.attendeeAvAllowed !== false;
+    store.roomControls.set(a.id, { attendeeAvAllowed });
+    let live: unknown = { applied: false, reason: 'no participant identity supplied' };
+    if (json.identity) {
+      live = await livekitRoomService('UpdateParticipant', {
+        room: roomName(a.id, Number(json.sessionDay ?? a.currentDay ?? 1)),
+        identity: String(json.identity),
+        permission: {
+          can_subscribe: true, can_publish_data: true,
+          can_publish: attendeeAvAllowed,
+          can_publish_sources: attendeeAvAllowed ? ['camera', 'microphone'] : [],
+        },
+      }).catch((e: any) => ({ applied: false, reason: e.message }));
+    }
+    return send(res, 200, { attendeeAvAllowed, live });
+  }
+
+  // Host-only: mute/unmute one attendee's published track in the live room.
+  if (method === 'POST' && path === '/livekit/mute') {
+    const a = mustActivity(store, json.activityId);
+    if (!store.isHost(a.id, userId)) return send(res, 403, { error: 'Only the host can mute attendees' });
+    const live = await livekitRoomService('MutePublishedTrack', {
+      room: roomName(a.id, Number(json.sessionDay ?? a.currentDay ?? 1)),
+      identity: String(json.identity ?? ''), track_sid: String(json.trackSid ?? ''),
+      muted: json.muted !== false,
+    }).catch((e: any) => ({ applied: false, reason: e.message }));
+    return send(res, 200, { live });
   }
 
   if (method === 'POST' && path === '/stripe/webhook') {
@@ -127,12 +162,32 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
 
   if (method === 'GET' && path === '/reminders/due') return send(res, 200, { reminders: dueReminders(store) });
 
-  const badge = path.match(/^\/series\/([^/]+)\/badge\.svg$/);
+  // Alias: /badge.png?activityId=med&format=square|story (& /badge.svg)
+  if (method === 'GET' && (path === '/badge.png' || path === '/badge.svg')) {
+    const a = mustActivity(store, url.searchParams.get('activityId') ?? '');
+    const format: BadgeFormat = url.searchParams.get('format') === 'story' ? 'story' : 'square';
+    const day = Number(url.searchParams.get('day') ?? a.currentDay ?? 1);
+    const days = store.checkinDays(a.id, userId);
+    if (path.endsWith('.png')) {
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
+      return res.end(generateBadgePng(a, days, day, { format }));
+    }
+    res.writeHead(200, { 'content-type': 'image/svg+xml' });
+    return res.end(generateBadgeSvg(a, days, day, { format }));
+  }
+
+  const badge = path.match(/^\/series\/([^/]+)\/badge\.(svg|png)$/);
   if (method === 'GET' && badge) {
     const a = mustActivity(store, badge[1]);
-    const svg = generateBadgeSvg(a, store.checkinDays(a.id, userId), a.currentDay ?? 1);
+    const format: BadgeFormat = url.searchParams.get('format') === 'story' ? 'story' : 'square';
+    const day = Number(url.searchParams.get('day') ?? a.currentDay ?? 1);
+    const days = store.checkinDays(a.id, userId);
+    if (badge[2] === 'png') {
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
+      return res.end(generateBadgePng(a, days, day, { format }));
+    }
     res.writeHead(200, { 'content-type': 'image/svg+xml' });
-    return res.end(svg);
+    return res.end(generateBadgeSvg(a, days, day, { format }));
   }
 
   return send(res, 404, { error: `No route ${method} ${path}` });

@@ -20,6 +20,8 @@ export class Store {
   discussion = new Map<string, Post[]>([['med', structuredClone(SEED_POSTS)]]);
   roomMessages = new Map<string, ChatMsg[]>([['med', structuredClone(SEED_CHAT)]]);
   processedStripeEvents = new Set<string>();
+  /** Host classroom controls per activity (attendee AV on/off). */
+  roomControls = new Map<string, { attendeeAvAllowed: boolean }>();
   payments: { id: string; userId: string; activityId?: string; amount: number; kind: string; at: string }[] = [];
 
   activity(id: string) { return this.activities.find(a => a.id === id); }

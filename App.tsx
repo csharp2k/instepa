@@ -4,7 +4,10 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import { StatusBar } from 'expo-status-bar';
 import { LANGS, TEMPLATES } from './src/data';
 import { repository, seedState } from './src/services';
-import { SWIPE_BACK_EDGE_WIDTH, SwipeBackTracker, badgeProgress, earningsHelper, isSwipeBack } from './src/domain';
+import { SWIPE_BACK_EDGE_WIDTH, SwipeBackTracker, badgeProgress, earningsHelper, isSwipeBack, mediaConfig, shouldAutoCheckin, type MediaStatus } from './src/domain';
+import { LiveClassroom } from './src/classroom/LiveClassroom';
+import { autoCheckin, fetchClassroomToken, postRoomMessage, setAttendeeAv, type ClassroomToken } from './src/services/classroom';
+import { shareBadgeImage, shareBadgeLink } from './src/services/badgeShare';
 import { Activity, ChatMsg, Lang, Post } from './src/types';
 import { T, money } from './src/theme';
 
@@ -269,8 +272,57 @@ function Room(p: any) {
   const [draft, setDraft] = useState('');
   const [started, setStarted] = useState(false);
   const [allowAV, setAllowAV] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const [camOn, setCamOn] = useState(true);
+  const [checkedIn, setCheckedIn] = useState(false);
+  const [presence, setPresence] = useState<string[]>([]);
+  const [token, setToken] = useState<ClassroomToken | undefined>();
+  const cfg = useMemo(() => mediaConfig(process.env), []);
+  const [mediaStatus, setMediaStatus] = useState<MediaStatus>(cfg.mode === 'live' ? 'connecting' : 'preview');
+  const [mediaNote, setMediaNote] = useState(cfg.mode === 'live' ? 'Connecting to live classroom…' : cfg.reason);
   const a: Activity = p.a;
-  const send = (kind: ChatMsg['kind'], text: string) => p.setChat([...p.chat, { id: Date.now() + '', from: 'You', text, kind }]);
+  const isHost = !!a.mine;
+
+  // Live media: fetch a joined/host-only token from the backend. Any
+  // failure (no keys, no server, Expo Go) keeps the local preview below.
+  useEffect(() => {
+    if (cfg.mode !== 'live') return;
+    let cancelled = false;
+    fetchClassroomToken(a.id, a.currentDay)
+      .then(t => { if (!cancelled) { setToken(t); setAllowAV(t.attendeeAvAllowed); } })
+      .catch(e => { if (!cancelled) { setMediaStatus('error'); setMediaNote(`Live media unavailable (${e.message}) — local preview`); } });
+    return () => { cancelled = true; };
+  }, [a.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const startSession = () => {
+    const next = !started;
+    setStarted(next);
+    if (shouldAutoCheckin({ started: next, present: true, alreadyCheckedIn: checkedIn })) {
+      setCheckedIn(true);
+      autoCheckin(a.id, a.currentDay ?? 1);
+    }
+  };
+  const toggleAllowAV = () => {
+    const next = !allowAV;
+    setAllowAV(next);
+    if (isHost) setAttendeeAv(a.id, next); // server grants + live room update
+  };
+  const send = (kind: ChatMsg['kind'], text: string) => {
+    p.setChat([...p.chat, { id: Date.now() + '', from: 'You', text, kind }]);
+    postRoomMessage(a.id, text, kind); // texting/pictures/voice always allowed
+  };
+  const previewStage = (<>
+    <View style={[s.stage, { backgroundColor: a.color }]}>
+      <Text style={{ fontSize: 64 }}>{a.emoji}</Text>
+      <Text style={{ fontWeight: '800', color: T.ink }}>{a.host} {a.guidance === 'video' ? '· live video' : a.guidance === 'audio' ? '· audio guide' : '· instructions'}</Text>
+      <Text style={s.muted}>{started ? `● Live · ${a.minutes}:00 · checked in ✓` : 'Lobby open — session starts soon. Chat, pictures and voice notes work now.'}</Text>
+      <Text style={s.muted}>{a.instructions}</Text>
+      <Text style={s.muted}>Local preview — {mediaNote}</Text>
+    </View>
+    <View style={s.tiles}>{['Ana', 'Ben', 'Cho', 'Dee', 'Eli', 'Fay'].map(n => (
+      <View key={n} style={s.tile}><Text style={{ fontSize: 22 }}>🙂</Text>
+        <Text style={s.muted}>{n}{started ? ' · online ✓' : ''}</Text></View>))}</View>
+  </>);
   return (<View style={{ flex: 1 }}>
     <ScrollView contentContainerStyle={s.page}>
       <View style={[s.row, { justifyContent: 'space-between' }]}>
@@ -283,21 +335,25 @@ function Room(p: any) {
           </Pressable>
         </View>
       </View>
-      <View style={[s.stage, { backgroundColor: a.color }]}>
-        <Text style={{ fontSize: 64 }}>{a.emoji}</Text>
-        <Text style={{ fontWeight: '800', color: T.ink }}>{a.host} {a.guidance === 'video' ? '· live video' : a.guidance === 'audio' ? '· audio guide' : '· instructions'}</Text>
-        <Text style={s.muted}>{started ? `● Live · ${a.minutes}:00 · checked in ✓` : 'Lobby open — session starts soon. Chat, pictures and voice notes work now.'}</Text>
-        <Text style={s.muted}>{a.instructions}</Text>
-      </View>
-      <View style={s.tiles}>{['Ana', 'Ben', 'Cho', 'Dee', 'Eli', 'Fay'].map(n => (
-        <View key={n} style={s.tile}><Text style={{ fontSize: 22 }}>🙂</Text>
-          <Text style={s.muted}>{n}{started ? ' · online ✓' : ''}</Text></View>))}</View>
+      <Text style={s.muted}>
+        {mediaStatus === 'live' ? `● Live classroom · ${presence.length} online${checkedIn ? ' · checked in ✓' : ''}`
+          : mediaStatus === 'connecting' ? 'Connecting to live classroom…'
+          : `Classroom preview${checkedIn ? ' · checked in ✓' : ''}`}
+      </Text>
+      {token && mediaStatus !== 'error'
+        ? <LiveClassroom url={token.url} token={token.token} activity={a} isHost={token.role === 'host'}
+            attendeeAvAllowed={allowAV} micOn={micOn} camOn={camOn}
+            onStatus={(st, msg) => { setMediaStatus(st); if (msg) setMediaNote(msg); }}
+            onPresence={setPresence} fallback={previewStage} />
+        : previewStage}
       <View style={[s.row, { flexWrap: 'wrap' }]}>
-        <Pressable style={s.redBtn} onPress={() => setStarted(!started)}>
-          <Text style={s.redBtnText}>{started ? 'Finish session' : '▶ Start (host preview)'}</Text></Pressable>
-        <Pressable style={s.pill} onPress={() => setAllowAV(!allowAV)}>
-          <Text style={s.pillText}>Attendee audio/video: {allowAV ? 'allowed' : 'disabled'} (host)</Text></Pressable>
-        <Text style={s.muted}>🎙 Mic · 🎥 Camera · Texting always allowed</Text>
+        <Pressable style={s.redBtn} onPress={startSession}>
+          <Text style={s.redBtnText}>{started ? 'Finish session' : isHost ? '▶ Start session (host)' : '▶ Session started — check in'}</Text></Pressable>
+        {isHost && <Pressable style={s.pill} onPress={toggleAllowAV}>
+          <Text style={s.pillText}>Attendee audio/video: {allowAV ? 'allowed' : 'disabled'} (host)</Text></Pressable>}
+        <Pressable style={s.pill} onPress={() => setMicOn(!micOn)}><Text style={s.pillText}>{micOn ? '🎙 Mic on' : '🔇 Mic off'}</Text></Pressable>
+        <Pressable style={s.pill} onPress={() => setCamOn(!camOn)}><Text style={s.pillText}>{camOn ? '🎥 Camera on' : '📷 Camera off'}</Text></Pressable>
+        <Text style={s.muted}>Texting always allowed</Text>
       </View>
       <Text style={s.h2}>Conversations · History</Text>
       {p.chat.map((m: ChatMsg) => (<View key={m.id} style={s.post}>
@@ -339,9 +395,10 @@ function BadgeScreen(p: any) {
       <Pressable onPress={() => setDay(Math.min(a.days, day + 1))}><Text style={s.arrow}>›</Text></Pressable>
     </View>
     <Text style={s.muted}>Only this activity’s badges. Share as picture: square · story · link.</Text>
-    <View style={[s.row, { marginTop: 10 }]}>
-      <Pressable style={s.redBtn}><Text style={s.redBtnText}>Share badge</Text></Pressable>
-      <Pressable style={s.pill}><Text style={s.pillText}>Copy link</Text></Pressable>
+    <View style={[s.row, { marginTop: 10, flexWrap: 'wrap' }]}>
+      <Pressable style={s.redBtn} onPress={() => shareBadgeImage(a, day, 'square')}><Text style={s.redBtnText}>Share badge picture</Text></Pressable>
+      <Pressable style={s.pill} onPress={() => shareBadgeImage(a, day, 'story')}><Text style={s.pillText}>Story size</Text></Pressable>
+      <Pressable style={s.pill} onPress={() => shareBadgeLink(a)}><Text style={s.pillText}>Share link</Text></Pressable>
     </View>
   </ScrollView>);
 }

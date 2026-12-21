@@ -57,8 +57,11 @@ its own app — no Expo Go, no PC server needed.
 
 ### Development build (own app shell + live JS from your PC)
 
-Best for daily development: full native modules (gesture handler now,
-LiveKit later), while JS still loads from your PC like Expo Go.
+Best for daily development: full native modules (gesture handler +
+LiveKit classroom media), while JS still loads from your PC like Expo Go.
+LiveKit native code was added after the first standalone config, so
+**rebuild the dev/preview app once** (`eas build ...` or Android Studio
+Run) before expecting live media; JS-only changes still reload instantly.
 
 ```bat
 eas build --platform android --profile development
@@ -141,19 +144,66 @@ Data flows through a repository layer (`src/services/`), selected by env:
   `/checkins`, `/series/:id/discussion` (open pre-join),
   `/series/:id/room/messages` (joined/host only, texting always allowed),
   `/livekit/token` (real HS256 JWT, joined/host only, host `roomAdmin`
-  grants, attendee AV toggle), `/stripe/webhook` (real signature check when
-  `STRIPE_WEBHOOK_SECRET` set; payment/membership/refund state machine,
-  idempotent), `/reminders/due` (T-15 host / T-10 attendee, localized),
-  `/series/:id/badge.svg` (real SVG badge renderer).
-- `tests/` — 30 vitest tests: scheduling/timezones/DST, refunds, badge
+  grants, role metadata), `/livekit/attendee-av` + `/livekit/mute`
+  (host-only; stored server-side for token grants and pushed to the live
+  room via LiveKit RoomService when configured), `/stripe/webhook` (real
+  signature check when `STRIPE_WEBHOOK_SECRET` set; payment/membership/
+  refund state machine, idempotent), `/reminders/due` (T-15 host / T-10
+  attendee, localized), badge images (below).
+- `tests/` — 39 vitest tests: scheduling/timezones/DST, refunds, badge
   truthfulness, earnings ($734.51), membership gating, LiveKit token
-  gating/grants, Stripe signature + state machine, API end-to-end.
+  gating/grants, media publish-plan logic, badge PNG/SVG/QR, Stripe
+  signature + state machine, API end-to-end.
 
 **Real vs stubbed:** domain logic, local API, token signing, webhook state
-machine, reminder math, and badge SVG are real. Still stubbed pending
-accounts: Supabase project/auth, LiveKit Cloud keys + RN SDK media, Stripe
-account/Connect payouts, push/email delivery, badge PNG/story export +
-storage, app-store billing decision for membership.
+machine, reminder math, classroom media client, and badge PNG/SVG are
+real. Still needing accounts: LiveKit Cloud keys (below), Supabase
+project/auth, Stripe account/Connect payouts, push/email delivery,
+badge render caching/storage, app-store billing decision for membership.
+
+## Classroom media (LiveKit) + badge images
+
+**Classroom media** (`src/classroom/`, `@livekit/react-native` +
+`livekit-client`, Expo config plugins in `app.json`): host stage +
+participant tiles with presence/online and mic state, publish mic/camera
+per guidance + host AV toggle (audio-first; video only for video-guidance
+series), auto check-in on session start, host mute/AV via backend grants.
+Text/pictures/voice notes always work via room messages.
+
+It activates only when **both** env vars are set, in a **dev-client /
+standalone build** (LiveKit native code is not in Expo Go; web and Expo Go
+show the clearly-labelled local preview instead of crashing):
+
+```bash
+# backend (.env): LIVEKIT_URL=wss://<project>.livekit.cloud
+#                 LIVEKIT_API_KEY=... LIVEKIT_API_SECRET=...
+npm run server
+# app (.env):     EXPO_PUBLIC_LIVEKIT_URL=wss://<project>.livekit.cloud
+#                 EXPO_PUBLIC_API_URL=http://<PC-LAN-IP>:8787   # phone-reachable
+npx expo start --dev-client
+```
+
+The backend mints tokens at `POST /livekit/token` (joined/host only);
+the app never holds the LiveKit secret. A self-hosted LiveKit server
+works the same way — only the URL/keys change.
+
+**Badge images** (`server/badge-image.ts`, local `qrcode` + resvg):
+real PNG + SVG, square **1080×1080** and story **1080×1920** — cover
+colour/art, gold medallion X/Y, "Wow, I achieved X of Y!", title, host,
+progress dots, Instepa brand/date, and a **real QR** encoding the share
+link (`INSTEPA_WEB_URL`, default `https://instepa.app`).
+
+```bash
+npm run server
+# http://localhost:8787/series/med/badge.png?format=square
+# http://localhost:8787/series/med/badge.png?format=story
+# http://localhost:8787/badge.png?activityId=med&format=square
+# http://localhost:8787/series/med/badge.svg?format=square
+```
+
+In the app, **Share badge picture / Story size** downloads the PNG and
+opens the native share sheet (`expo-sharing` + `expo-file-system`),
+falling back to text + link share when no backend is configured.
 
 ## What's built (local MVP)
 
@@ -166,13 +216,16 @@ storage, app-store billing decision for membership.
   two-tap confirm and paid refund rule (full before session 2, pro-rata
   after; earned badge stays in Me).
 - **Classroom**: lobby before start (text, pictures, voice notes), host
-  stage with guidance, attendee tiles, auto check-in state on start, host
-  audio/video enable-disable, texting always allowed, **badge picture
-  miniature top-right** beside conversations button, history in conversations.
+  stage with guidance, attendee tiles, auto check-in on start, host
+  audio/video enable-disable, mic/camera toggles, texting always allowed,
+  **badge picture miniature top-right** beside conversations button,
+  history in conversations. Live LiveKit media when configured (above);
+  labelled local preview otherwise.
 - **Badges**: big badge picture card (cover, gold medallion X/Y,
-  "Wow, I achieved X of Y!", progress dots, share link/QR placeholder),
+  "Wow, I achieved X of Y!", progress dots, real QR share link),
   left/right arrows flipping **this activity's** day badges only;
-  **My Badges** grid in Me with the same card design.
+  **My Badges** grid in Me with the same card design; share as generated
+  square/story PNG picture or link.
 - **Host**: template-first Start (Meditation 15×15 paid, Jogging, No-scroll,
   Reading, Yoga), earnings helper (attendees × price − membership = your
   take; 50 × $14.99 − $14.99 = $734.51), share link, earnings summary.
@@ -212,12 +265,13 @@ Expo app (React Native + TypeScript)
 2. Wire app to Supabase (auth, queries, realtime chat/discussion, storage
    for covers/pictures/voice notes); materialize sessions from series rules
    (time zones + DST), server-time check-ins.
-3. LiveKit React Native SDK in classroom; token endpoint; host controls;
+3. Create LiveKit Cloud project (or self-host), set env vars above,
+   rebuild dev/preview app once, verify media on two devices;
    recording (Egress) optional.
 4. Stripe Connect host onboarding + payouts; membership billing — **check
    app-store billing rules first** (digital subscription may require IAP or
    web signup).
-5. Badge image renderer (square + story, real QR), share sheet.
+5. Cache badge renders in storage + rich link previews for share URLs.
 6. Push/email reminders, full 6-language localization + RTL, moderation,
    AI starter hosts + host co-pilot, analytics (join→day-1, completion,
    badge share, repeat join, host pay).
