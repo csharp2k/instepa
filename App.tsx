@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { GestureResponderEvent, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { LANGS, TEMPLATES } from './src/data';
 import { repository, seedState } from './src/services';
-import { badgeProgress, earningsHelper, isSwipeBack, shouldClaimSwipeBack } from './src/domain';
+import { SwipeBackTracker, badgeProgress, earningsHelper } from './src/domain';
 import { Activity, ChatMsg, Lang, Post } from './src/types';
 import { T, money } from './src/theme';
 
@@ -28,17 +28,29 @@ export default function App() {
   };
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
-  // Swipe right anywhere = Back. Only claims clearly horizontal drags
-  // (see src/domain/gesture.ts), so vertical scrolling/taps are untouched.
-  const swipeBack = useRef(PanResponder.create({
-    // Capture phase: claim horizontal drags before the ScrollView does;
-    // vertical drags return false here and scroll normally.
-    onMoveShouldSetPanResponderCapture: (_e, g) => shouldClaimSwipeBack({ dx: g.dx, dy: g.dy, x0: g.x0 }),
-    onPanResponderRelease: (_e, g) => {
-      if (isSwipeBack({ dx: g.dx, dy: g.dy, vx: g.vx })) goBackRef.current();
+  // Swipe right = Back, observed non-blockingly on the root view.
+  // Raw touch events bubble up from ScrollViews/cards without responder
+  // negotiation (PanResponder capture lost that negotiation to the
+  // native ScrollView on device, so it never fired in Expo Go).
+  // Scrolling and taps are untouched; Back fires mid-move once the
+  // drag is clearly horizontal. See src/domain/gesture.ts.
+  const swipeTracker = useRef(new SwipeBackTracker()).current;
+  const touchPoint = (t: { identifier: number; pageX: number; pageY: number; timestamp: number }) =>
+    ({ id: t.identifier, x: t.pageX, y: t.pageY, t: t.timestamp });
+  const swipeHandlers = {
+    onTouchStart: (e: GestureResponderEvent) =>
+      swipeTracker.touchStart(e.nativeEvent.touches.map(touchPoint)),
+    onTouchMove: (e: GestureResponderEvent) => {
+      const t = e.nativeEvent.changedTouches[0];
+      if (t && swipeTracker.touchMove(touchPoint(t))) goBackRef.current();
     },
-    onPanResponderTerminate: () => {},
-  })).current;
+    onTouchEnd: (e: GestureResponderEvent) => {
+      const t = e.nativeEvent.changedTouches[0];
+      if (t && swipeTracker.touchMove(touchPoint(t))) goBackRef.current();
+      swipeTracker.touchEnd();
+    },
+    onTouchCancel: () => swipeTracker.touchEnd(),
+  };
   const seed = useRef(seedState()).current;
   const [joined, setJoined] = useState<Set<string>>(new Set(seed.joined));
   const [following, setFollowing] = useState<Set<string>>(new Set(seed.following));
@@ -79,7 +91,7 @@ export default function App() {
   }, [acts, feedTab, onlyLang, lang]);
 
   return (
-    <View style={s.root} {...swipeBack.panHandlers}>
+    <View style={s.root} {...swipeHandlers}>
       <StatusBar style="dark" />
       {screen.kind === 'tabs' && (<>
         {tab === 'explore' && <Explore feed={feed} feedTab={feedTab} setFeedTab={setFeedTab} onlyLang={onlyLang}
