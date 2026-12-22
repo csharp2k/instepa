@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { GestureResponderEvent, I18nManager, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { BackHandler, I18nManager, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Linking from 'expo-linking';
 import { getCalendars, getLocales } from 'expo-localization';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
 import { StatusBar } from 'expo-status-bar';
 import { LANGS, TEMPLATES } from './src/data';
 import { repository, seedState } from './src/services';
-import { SWIPE_BACK_EDGE_WIDTH, SwipeBackTracker, badgeProgress, earningsHelper, isSwipeBack, mediaConfig, shouldAutoCheckin, type MediaStatus,
+import { SWIPE_BACK_PAN_CONFIG, badgeProgress, earningsHelper, isSwipeBack, mediaConfig, shouldAutoCheckin, shouldClaimSwipeBack, shouldConsumeSystemBack, type MediaStatus,
   spamCheck, visibleAfterBlocks, makeReport, hostQueue, makeEvent, seriesFunnel, routineStats,
   guidanceForDay, normalizeGuidancePlan, duplicateActivity, isAiActivity, copilotSuggest, sharePostCopy, nextSeriesSuggestion,
   type Report, type AnalyticsEvent, type AnalyticsEventKind } from './src/domain';
@@ -39,13 +39,16 @@ export default function App() {
   };
   const goBackRef = useRef(goBack);
   goBackRef.current = goBack;
-  // Swipe right = Back. Primary path in standalone/dev-client builds is
-  // a native Gesture.Pan restricted to the left edge: it activates only
-  // on a clearly horizontal drag and fails on vertical movement, so
-  // ScrollView scrolling and taps keep working. The raw-touch tracker
-  // below remains as a non-blocking fallback (web / Expo Go); a short
-  // de-dupe window prevents both paths popping history twice for one
-  // physical swipe. See src/domain/gesture.ts for thresholds/tests.
+  // Swipe right = Back, anywhere on screen (not just the edge: the
+  // extreme left edge is Android's system gesture-nav zone, and the
+  // previous edge-only hitSlop never fired on a real phone). Native
+  // path: gesture-handler v3 usePanGesture, activates only on rightward
+  // travel, fails on vertical movement so ScrollView/taps keep working,
+  // and does not cancel JS touches. JS fallback: PanResponder claiming
+  // the responder late, only once a drag is clearly horizontal, so it
+  // works over ScrollView/Pressable even if the native path misses.
+  // A de-dupe window prevents both paths popping twice for one swipe.
+  // See src/domain/gesture.ts for thresholds/tests.
   const lastSwipeBackAt = useRef(0);
   const swipeBack = () => {
     const now = Date.now();
@@ -53,47 +56,72 @@ export default function App() {
     lastSwipeBackAt.current = now;
     goBackRef.current();
   };
+  const swipeBackRef = useRef(swipeBack);
+  swipeBackRef.current = swipeBack;
   const nativeSwipeFired = useRef(false);
-  const swipeBackGesture = useMemo(() => Gesture.Pan()
-    .runOnJS(true)
-    .hitSlop({ left: 0, width: SWIPE_BACK_EDGE_WIDTH })
-    .activeOffsetX([-10000, 14])
-    .failOffsetY([-18, 18])
-    .maxPointers(1)
-    .onBegin(() => { nativeSwipeFired.current = false; })
-    .onUpdate(e => {
-      if (nativeSwipeFired.current) return;
-      if (isSwipeBack({
-        dx: e.translationX,
-        dy: e.translationY,
-        vx: e.velocityX / 1000, // gesture-handler reports px/s; domain uses px/ms
-        x0: e.absoluteX - e.translationX,
-      })) {
-        nativeSwipeFired.current = true;
-        swipeBack();
-      }
-    })
-    .onFinalize(() => { nativeSwipeFired.current = false; }),
-  // swipeBack/goBack read latest state through refs; gesture is stable.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  []);
-  const swipeTracker = useRef(new SwipeBackTracker()).current;
-  const touchPoint = (t: { identifier: number; pageX: number; pageY: number; timestamp: number }) =>
-    ({ id: t.identifier, x: t.pageX, y: t.pageY, t: t.timestamp });
-  const swipeHandlers = {
-    onTouchStart: (e: GestureResponderEvent) =>
-      swipeTracker.touchStart(e.nativeEvent.touches.map(touchPoint)),
-    onTouchMove: (e: GestureResponderEvent) => {
-      const t = e.nativeEvent.changedTouches[0];
-      if (t && swipeTracker.touchMove(touchPoint(t))) swipeBack();
-    },
-    onTouchEnd: (e: GestureResponderEvent) => {
-      const t = e.nativeEvent.changedTouches[0];
-      if (t && swipeTracker.touchMove(touchPoint(t))) swipeBack();
-      swipeTracker.touchEnd();
-    },
-    onTouchCancel: () => swipeTracker.touchEnd(),
+  const checkNativeSwipe = (e: { translationX: number; translationY: number; velocityX: number; absoluteX: number }) => {
+    if (nativeSwipeFired.current) return;
+    if (isSwipeBack({
+      dx: e.translationX,
+      dy: e.translationY,
+      vx: e.velocityX / 1000, // gesture-handler reports px/s; domain uses px/ms
+      x0: e.absoluteX - e.translationX,
+    })) {
+      nativeSwipeFired.current = true;
+      swipeBackRef.current();
+    }
   };
+  const swipeBackGesture = usePanGesture({
+    ...SWIPE_BACK_PAN_CONFIG,
+    runOnJS: true,
+    cancelsTouchesInView: false,
+    onBegin: () => { nativeSwipeFired.current = false; },
+    onUpdate: checkNativeSwipe,
+    onDeactivate: checkNativeSwipe, // release flick that crossed between frames
+    onFinalize: () => { nativeSwipeFired.current = false; },
+  });
+  const fallbackStartX = useRef(Infinity);
+  const fallbackFired = useRef(false);
+  const swipeHandlers = useRef(PanResponder.create({
+    // Claim late, in capture phase, only for clearly-horizontal drags.
+    onMoveShouldSetPanResponderCapture: (evt, g) => {
+      if (g.numberActiveTouches !== 1) return false;
+      if (!shouldClaimSwipeBack({ dx: g.dx, dy: g.dy })) return false;
+      fallbackStartX.current = evt.nativeEvent.pageX - g.dx;
+      fallbackFired.current = false;
+      return true;
+    },
+    onPanResponderMove: (_evt, g) => {
+      if (fallbackFired.current) return;
+      if (isSwipeBack({ dx: g.dx, dy: g.dy, vx: g.vx, x0: fallbackStartX.current })) {
+        fallbackFired.current = true;
+        swipeBackRef.current();
+      }
+    },
+    onPanResponderRelease: (_evt, g) => {
+      if (!fallbackFired.current && isSwipeBack({ dx: g.dx, dy: g.dy, vx: g.vx, x0: fallbackStartX.current })) {
+        fallbackFired.current = true;
+        swipeBackRef.current();
+      }
+    },
+    onPanResponderTerminate: () => { fallbackFired.current = false; },
+  })).current.panHandlers;
+  // Android system Back: an edge swipe in gesture navigation is
+  // intercepted by the OS and delivered as a system Back event, never
+  // as an in-app touch. Wire it to the same history as "< Back":
+  // pop when history exists, system default (exit) at the tabs root.
+  const historyLengthRef = useRef(0);
+  historyLengthRef.current = history.length;
+  const onboardingRef = useRef(false);
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!shouldConsumeSystemBack({ historyLength: historyLengthRef.current, onboarding: onboardingRef.current })) return false;
+      goBackRef.current();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
   const seed = useRef(seedState()).current;
   const [joined, setJoined] = useState<Set<string>>(new Set(seed.joined));
   const [following, setFollowing] = useState<Set<string>>(new Set(seed.following));
@@ -103,6 +131,7 @@ export default function App() {
   const [timezone, setTimezone] = useState('America/Vancouver');
   const [onboardingDone, setOnboardingDone] = useState(true); // until load says otherwise (no flash)
   const [showOnboarding, setShowOnboarding] = useState(false);
+  onboardingRef.current = showOnboarding;
   const [interests, setInterests] = useState<string[]>([]);
   const [profile, setProfile] = useState({ name: '', email: '' });
   const [notice, setNotice] = useState('');

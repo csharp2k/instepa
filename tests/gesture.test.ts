@@ -1,21 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { SwipeBackTracker, isSwipeBack } from '../src/domain/gesture';
+import { SWIPE_BACK_PAN_CONFIG, SwipeBackTracker, isSwipeBack, shouldClaimSwipeBack, shouldConsumeSystemBack } from '../src/domain/gesture';
 
 describe('swipe-right-as-back detection', () => {
   it('triggers on a clear rightward swipe anywhere', () => {
     expect(isSwipeBack({ dx: 90, dy: 10, x0: 200 })).toBe(true);
-    expect(isSwipeBack({ dx: 64, dy: 0, x0: 200 })).toBe(true);
-    expect(isSwipeBack({ dx: 63, dy: 0, x0: 200 })).toBe(false);
+    expect(isSwipeBack({ dx: 56, dy: 0, x0: 200 })).toBe(true);
+    expect(isSwipeBack({ dx: 55, dy: 0, x0: 200 })).toBe(false);
   });
 
   it('triggers sooner from the left edge', () => {
-    expect(isSwipeBack({ dx: 44, dy: 4, x0: 10 })).toBe(true);
-    expect(isSwipeBack({ dx: 44, dy: 4, x0: 200 })).toBe(false);
+    expect(isSwipeBack({ dx: 40, dy: 4, x0: 10 })).toBe(true);
+    expect(isSwipeBack({ dx: 40, dy: 4, x0: 200 })).toBe(false);
   });
 
   it('triggers on a short fast flick right', () => {
     expect(isSwipeBack({ dx: 40, dy: 6, vx: 0.8, x0: 200 })).toBe(true);
     expect(isSwipeBack({ dx: 40, dy: 6, vx: 0.1, x0: 200 })).toBe(false);
+    expect(isSwipeBack({ dx: 34, dy: 4, vx: 0.6, x0: 200 })).toBe(true);
   });
 
   it('never triggers on taps, vertical scrolls, or leftward drags', () => {
@@ -67,5 +68,34 @@ describe('SwipeBackTracker (root touch observation)', () => {
     tr.touchStart([pt(100, 400, 1000, 1)]);
     expect(tr.touchMove(pt(220, 400, 1150, 2))).toBe(false);
     tr.touchEnd();
+  });
+});
+
+describe('native pan config + JS fallback claim', () => {
+  it('pan activates only rightward, fails on vertical, no edge hitSlop', () => {
+    expect(SWIPE_BACK_PAN_CONFIG.activeOffsetX).toBeGreaterThan(0); // single + = right only
+    expect(SWIPE_BACK_PAN_CONFIG.failOffsetY[0]).toBeLessThan(0);
+    expect(SWIPE_BACK_PAN_CONFIG.failOffsetY[1]).toBeGreaterThan(0);
+    expect(SWIPE_BACK_PAN_CONFIG).not.toHaveProperty('hitSlop'); // anywhere, not edge-only
+    expect(SWIPE_BACK_PAN_CONFIG.maxPointers).toBe(1);
+  });
+
+  it('fallback claims only clearly-horizontal rightward drags', () => {
+    expect(shouldClaimSwipeBack({ dx: 30, dy: 5 })).toBe(true);
+    expect(shouldClaimSwipeBack({ dx: 24, dy: 15 })).toBe(true);
+    expect(shouldClaimSwipeBack({ dx: 10, dy: 2 })).toBe(false); // tap / press drift
+    expect(shouldClaimSwipeBack({ dx: 30, dy: 40 })).toBe(false); // vertical scroll
+    expect(shouldClaimSwipeBack({ dx: -40, dy: 2 })).toBe(false); // swipe left
+  });
+});
+
+describe('Android system Back (edge gesture-nav / hardware)', () => {
+  it('pops in-app history when present', () => {
+    expect(shouldConsumeSystemBack({ historyLength: 1, onboarding: false })).toBe(true);
+    expect(shouldConsumeSystemBack({ historyLength: 3, onboarding: false })).toBe(true);
+  });
+  it('falls through to system exit at tabs root and in onboarding', () => {
+    expect(shouldConsumeSystemBack({ historyLength: 0, onboarding: false })).toBe(false);
+    expect(shouldConsumeSystemBack({ historyLength: 2, onboarding: true })).toBe(false);
   });
 });

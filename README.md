@@ -22,10 +22,30 @@ npm run export:web # static web export (verification)
 No accounts or keys are needed today. Domain registration and
 app-store/project accounts were intentionally skipped at this stage.
 
+## Back navigation (swipe / system Back)
+
+- **Android edge swipe / hardware Back**: intercepted by the OS gesture
+  navigation and delivered as a system Back event; `BackHandler` in
+  `App.tsx` pops the in-app history when present and falls through to
+  the system default (exit) at the tabs root.
+  `android.predictiveBackGestureEnabled` stays **false** on purpose:
+  with predictive back on, Android 13–15 stops delivering legacy back
+  events to JS for state-based navigation.
+- **In-app swipe right anywhere** (not just the edge): native
+  gesture-handler v3 pan + late-claim JS fallback; vertical scrolling,
+  taps, and badge arrows are unaffected. Thresholds/logic:
+  `src/domain/gesture.ts` (unit-tested).
+- **Retest**: open an activity from Explore, then (1) swipe from the
+  very left edge, (2) swipe right starting mid-screen, (3) press
+  system Back — each should return to Explore. At the tabs root,
+  system Back exits/backgrounds as usual. JS-only change: dev-client
+  reload is enough; a release/standalone build needs a rebuild to pick
+  it up.
+
 ## Standalone builds (Android + iOS, no Expo Go)
 
 The repo is configured for standalone builds: `expo-dev-client` +
-`react-native-gesture-handler` (native left-edge swipe-right = Back),
+`react-native-gesture-handler` (swipe-right = Back),
 bundle ID / package `com.instepa.app`, camera/microphone permissions for
 the classroom, and `eas.json` profiles (`development`, `preview`,
 `production`). No build has been submitted yet — cloud builds need your
