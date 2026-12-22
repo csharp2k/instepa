@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, I18nManager, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { BackHandler, I18nManager, Image, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import * as Linking from 'expo-linking';
 import { getCalendars, getLocales } from 'expo-localization';
 import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
@@ -9,13 +11,18 @@ import { repository, seedState } from './src/services';
 import { SWIPE_BACK_PAN_CONFIG, badgeProgress, earningsHelper, isSwipeBack, mediaConfig, shouldAutoCheckin, shouldClaimSwipeBack, shouldConsumeSystemBack, type MediaStatus,
   spamCheck, visibleAfterBlocks, makeReport, hostQueue, makeEvent, seriesFunnel, routineStats,
   guidanceForDay, normalizeGuidancePlan, duplicateActivity, isAiActivity, copilotSuggest, sharePostCopy, nextSeriesSuggestion,
-  type Report, type AnalyticsEvent, type AnalyticsEventKind } from './src/domain';
+  type Report, type AnalyticsEvent, type AnalyticsEventKind,
+  CATEGORIES, searchActivities, rankActivities, type Category, type SortMode,
+  sessionLifecycle, sessionTimesForToday, formatCountdown,
+  hostProfile, formatDuration, validateAttachment, attachmentForStorage,
+  planLocalReminders } from './src/domain';
 import { LiveClassroom } from './src/classroom/LiveClassroom';
 import { autoCheckin, fetchClassroomToken, postRoomMessage, setAttendeeAv, type ClassroomToken } from './src/services/classroom';
 import { shareActivityInvite, shareBadgeImage, shareBadgeLink } from './src/services/badgeShare';
+import { scheduleLocalReminders, cancelLocalReminders } from './src/services/localReminders';
 import { direction, formatDate, formatMoney, formatNumber, formatTimeLabel, isRTL, makeT, resolveLang, type TFunction } from './src/i18n';
 import { activityWebLink, parseDeepLink } from './src/links';
-import { Activity, ChatMsg, Lang, Post } from './src/types';
+import { Activity, Attachment, ChatMsg, Lang, Post } from './src/types';
 import { T } from './src/theme';
 
 // Instepa MVP — data via repository layer (src/services): local persistence
@@ -23,7 +30,7 @@ import { T } from './src/theme';
 // EXPO_PUBLIC_SUPABASE_URL is set. See README.
 type Tab = 'explore' | 'host' | 'following' | 'joining';
 type Screen = { kind: 'tabs' } | { kind: 'activity'; id: string } | { kind: 'room'; id: string }
-  | { kind: 'start' } | { kind: 'me' } | { kind: 'badge'; id: string };
+  | { kind: 'start' } | { kind: 'me' } | { kind: 'badge'; id: string } | { kind: 'host'; id: string };
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('explore');
@@ -143,6 +150,11 @@ export default function App() {
   const [posts, setPosts] = useState<Post[]>(seed.posts);
   const [acts, setActs] = useState<Activity[]>(seed.activities);
   const [reminder, setReminder] = useState(true);
+  const [reflections, setReflections] = useState<Record<string, string>>({});
+  const [reminderNote, setReminderNote] = useState('');
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<Category>('all');
+  const [sort, setSort] = useState<SortMode>('foryou');
   const [blocked, setBlocked] = useState<string[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsEvent[]>([]);
@@ -164,7 +176,7 @@ export default function App() {
       setOnboardingDone(st.onboarding?.done ?? true); setInterests(st.onboarding?.interests ?? []);
       setProfile(st.profile ?? { name: '', email: '' });
       if (!(st.onboarding?.done ?? true)) setShowOnboarding(true);
-      setChat(st.chat); setPosts(st.posts); setBlocked(st.blockedUsers ?? []); setReports(st.reports ?? []); setAnalytics(st.analytics ?? []); hydrated.current = true;
+      setChat(st.chat); setPosts(st.posts); setBlocked(st.blockedUsers ?? []); setReports(st.reports ?? []); setAnalytics(st.analytics ?? []); setReflections(st.reflections ?? {}); setReminder(st.remindersEnabled ?? true); hydrated.current = true;
     }).catch(() => { hydrated.current = true; });
   }, []);
   useEffect(() => { // persist on change (after hydration)
@@ -172,8 +184,8 @@ export default function App() {
     repository.save({ activities: acts, joined: [...joined], following: [...following], liked: [...liked],
       membership, lang, timezone, chat, posts, checkinDays: seed.checkinDays,
       onboarding: { done: onboardingDone, interests }, profile,
-      blockedUsers: blocked, reports, analytics }).catch(() => {});
-  }, [acts, joined, following, liked, membership, lang, timezone, chat, posts, onboardingDone, interests, profile, blocked, reports, analytics]);
+      blockedUsers: blocked, reports, analytics, reflections, remindersEnabled: reminder }).catch(() => {});
+  }, [acts, joined, following, liked, membership, lang, timezone, chat, posts, onboardingDone, interests, profile, blocked, reports, analytics, reflections, reminder]);
 
   // RTL: native layout direction follows preferred language (Arabic);
   // root `direction` style + web dir attribute make it apply immediately
@@ -202,7 +214,7 @@ export default function App() {
     }
     if (link.kind === 'host') {
       const a = acts.find(x => x.hostId === link.id);
-      if (a) { setShowOnboarding(false); setScreen({ kind: 'activity', id: a.id }); setHistory([]); return; }
+      if (a) { setShowOnboarding(false); setScreen({ kind: 'host', id: link.id }); setHistory([]); return; }
     }
     setNotice(t('link.unknown')); setTab('explore'); setScreen({ kind: 'tabs' });
   }, [linkingUrl, acts, t]);
@@ -218,9 +230,20 @@ export default function App() {
     let list = acts.filter(a => (a.mine || !blocked.includes(a.hostId)) && (!onlyLang || a.language === lang || a.mine));
     if (feedTab === 'free') list = list.filter(a => a.price === 0);
     if (feedTab === 'paid') list = list.filter(a => a.price > 0);
-    if (feedTab === 'foryou') list = [...list].sort((a, b) => b.likes - a.likes);
-    return list;
-  }, [acts, feedTab, onlyLang, lang, blocked]);
+    list = searchActivities(list, query, category, lang);
+    return rankActivities(list, feedTab === 'new' ? 'new' : sort);
+  }, [acts, feedTab, onlyLang, lang, blocked, query, category, sort]);
+  const openHost = (hostId: string) => navigate({ kind: 'host', id: hostId });
+  // On-device local reminders (no push server): reschedule when joined/
+  // hosted set, language, timezone or toggle changes.
+  useEffect(() => {
+    if (!hydrated.current) return;
+    if (!reminder) { cancelLocalReminders(); setReminderNote(''); return; }
+    const plans = planLocalReminders({ activities: acts, joined, timezone, enabled: reminder });
+    scheduleLocalReminders(plans, plan => t(plan.kind === 'host' ? 'remind.bodyHost' : 'remind.bodyAttendee', { min: plan.minutesBefore, title: plan.title }))
+      .then(r => setReminderNote(r.ok ? t('remind.scheduled', { n: r.scheduled }) : t(r.reason === 'denied' ? 'remind.denied' : 'remind.unsupported')))
+      .catch(() => setReminderNote(t('remind.unsupported')));
+  }, [reminder, acts, joined, timezone, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <GestureHandlerRootView style={s.root}>
@@ -235,7 +258,7 @@ export default function App() {
       {!showOnboarding && screen.kind === 'tabs' && (<>
         {tab === 'explore' && <Explore t={t} lang={lang} timezone={timezone} suggested={justOnboarded ? suggested : undefined}
           openSuggested={(id: string) => navigate({ kind: 'activity', id })}
-          feed={feed} feedTab={feedTab} setFeedTab={setFeedTab} onlyLang={onlyLang}
+          feed={feed} feedTab={feedTab} setFeedTab={setFeedTab} onlyLang={onlyLang} query={query} setQuery={setQuery} category={category} setCategory={setCategory} sort={sort} setSort={setSort} openHost={openHost}
           setOnlyLang={setOnlyLang} nextRoutine={nextRoutine} reminder={reminder} setReminder={setReminder}
           liked={liked} setLiked={setLiked} toggle={toggle}
           open={(id: string) => navigate({ kind: 'activity', id })} me={() => navigate({ kind: 'me' })}
@@ -249,27 +272,37 @@ export default function App() {
           open={(id: string) => navigate({ kind: 'activity', id })} start={() => navigate({ kind: 'start' })}
           me={() => navigate({ kind: 'me' })} />}
         {tab === 'following' && <SimpleList t={t} lang={lang} timezone={timezone} title={t('tab.following')} acts={acts.filter(a => following.has(a.hostId))}
-          open={(id: string) => navigate({ kind: 'activity', id })} empty={t('following.empty')} />}
+          open={(id: string) => navigate({ kind: 'activity', id })} openHost={openHost} empty={t('following.empty')} />}
         {tab === 'joining' && <Joining t={t} lang={lang} acts={acts.filter(a => joined.has(a.id))} nextRoutine={nextRoutine}
-          open={(id: string) => navigate({ kind: 'activity', id })} joinSession={(id: string) => navigate({ kind: 'room', id })} />}
+          open={(id: string) => navigate({ kind: 'activity', id })} openHost={openHost} joinSession={(id: string) => navigate({ kind: 'room', id })} />}
         <TabBar t={t} tab={tab} setTab={setTab} start={() => navigate({ kind: 'start' })} />
       </>)}
       {!showOnboarding && screen.kind === 'activity' && <ActivityScreen t={t} lang={lang} a={byId(screen.id)} joined={joined.has(screen.id)}
         following={following.has(byId(screen.id).hostId)} posts={posts} setPosts={setPosts}
-        blocked={blocked} report={report} block={block}
+        blocked={blocked} report={report} block={block} openHost={openHost}
         back={goBack} onJoin={() => { const joining = !joined.has(screen.id); setJoined(toggle(joined, screen.id));
           if (joining) track(analytics.some(e => e.activityId === screen.id && (e.kind === 'join' || e.kind === 'repeat_join')) ? 'repeat_join' : 'join', screen.id);
           (joining ? repository.join(screen.id) : repository.exit(screen.id)).catch(() => {}); }}
         onFollow={() => setFollowing(toggle(following, byId(screen.id).hostId))}
         joinSession={() => navigate({ kind: 'room', id: screen.id })} />}
-      {!showOnboarding && screen.kind === 'room' && <Room t={t} lang={lang} a={byId(screen.id)} chat={chat} setChat={setChat}
-        blocked={blocked} report={report} block={block} track={track}
+      {!showOnboarding && screen.kind === 'room' && <Room t={t} lang={lang} timezone={timezone} a={byId(screen.id)} chat={chat} setChat={setChat}
+        blocked={blocked} report={report} block={block} track={track} openHost={openHost}
+        reflection={reflections[`${screen.id}:${byId(screen.id).currentDay ?? 1}`] ?? ''}
+        saveReflection={(text: string) => setReflections(r => ({ ...r, [`${screen.id}:${byId(screen.id).currentDay ?? 1}`]: text }))}
+        shareBadge={() => navigate({ kind: 'badge', id: screen.id })}
+        runAgain={() => { const copy = duplicateActivity(byId(screen.id), 'new' + Date.now()); setActs([copy, ...acts]); track('host_create', copy.id); repository.createActivity(copy).catch(() => {}); setTab('host'); setHistory([]); setScreen({ kind: 'tabs' }); }}
+        rejoin={() => { setJoined(new Set([...joined, screen.id])); track('repeat_join', screen.id); setNotice(t('life.rejoin')); }}
         back={goBack} badge={() => navigate({ kind: 'badge', id: screen.id })} />}
       {!showOnboarding && screen.kind === 'badge' && <BadgeScreen t={t} lang={lang} a={byId(screen.id)} back={goBack}
         track={track} />}
       {!showOnboarding && screen.kind === 'start' && <Start t={t} lang={lang} membership={membership} back={goBack}
         create={(a: Activity) => { setActs([a, ...acts]); track('host_create', a.id); repository.createActivity(a).catch(() => {}); setTab('host'); setHistory([]); setScreen({ kind: 'tabs' }); }} />}
+      {!showOnboarding && screen.kind === 'host' && <HostProfileScreen t={t} lang={lang} acts={acts} hostId={screen.id}
+        analytics={analytics} following={following.has(screen.id)}
+        onFollow={() => setFollowing(toggle(following, screen.id))}
+        open={(id: string) => navigate({ kind: 'activity', id })} back={goBack} />}
       {!showOnboarding && screen.kind === 'me' && <Me t={t} acts={acts} joined={joined} membership={membership}
+        reminder={reminder} setReminder={setReminder} reminderNote={reminderNote}
         analytics={analytics} blocked={blocked}
         setMembership={(m: any) => { if (m !== 'free') track('membership_intent'); setMembership(m); }}
         lang={lang} setLang={setLang} timezone={timezone} setTimezone={setTimezone} profile={profile}
@@ -300,6 +333,16 @@ function Explore(p: any) {
       <Pressable key={t} onPress={() => p.setFeedTab(t)}>
         <Text style={[s.feedTab, p.feedTab === t && s.feedTabOn]}>{p.t(('feed.' + t) as any)}</Text>
       </Pressable>))}</View>
+    <TextInput style={[s.input, { marginVertical: 8 }]} value={p.query} onChangeText={p.setQuery}
+      placeholder={p.t('search.placeholder')} autoCapitalize="none" />
+    <View style={[s.row, { flexWrap: 'wrap' }]}>{CATEGORIES.map(c => (
+      <Pressable key={c} style={[s.pill, p.category === c && s.pillOn]} onPress={() => p.setCategory(c)}>
+        <Text style={s.pillText}>{p.t(('cat.' + c) as any)}</Text></Pressable>))}</View>
+    <View style={[s.row, { flexWrap: 'wrap', marginTop: 8 }]}>{(['soon', 'likes', 'attendees', 'new'] as const).map(m => (
+      <Pressable key={m} style={[s.pill, p.sort === m && s.pillOn]} onPress={() => p.setSort(m)}>
+        <Text style={s.pillText}>{p.t(('sort.' + m) as any)}</Text></Pressable>))}
+      <Text style={s.muted}>{p.t('search.results', { n: p.feed.length })}</Text></View>
+    {p.feed.length === 0 && <View style={s.endCard}><Text style={s.body}>{p.t('search.empty')}</Text></View>}
     {p.suggested && (<Pressable style={s.hero} onPress={() => p.openSuggested(p.suggested.id)}>
       <Text style={s.heroKicker}>{p.t('onb.suggested')}</Text>
       <Text style={s.heroTitle}>{p.suggested.emoji} {p.suggested.title}</Text>
@@ -321,7 +364,7 @@ function Explore(p: any) {
         {isAiActivity(a) && <Text style={s.aiLabel}>{p.t('ai.label')}</Text>}
         <Text style={s.muted}>{a.mode === 'live' ? '●' : '◐'} {formatTimeLabel(p.lang, a.timeLabel, p.timezone)} · {p.t('explore.minDays', { min: a.minutes, days: a.days })}</Text>
         <View style={[s.row, { justifyContent: 'space-between' }]}>
-          <Text style={s.muted}>{isAiActivity(a) ? p.t('ai.label') : a.host}{a.price > 0 ? ' ◆' : ''}</Text>
+          <Pressable onPress={() => p.openHost(a.hostId)}><Text style={s.muted}>{isAiActivity(a) ? p.t('ai.label') : a.host}{a.price > 0 ? ' ◆' : ''}</Text></Pressable>
           <Pressable onPress={() => p.setLiked(p.toggle(p.liked, a.id))}>
             <Text>{p.liked.has(a.id) ? '❤️' : '🤍'} {formatNumber(p.lang, a.likes + (p.liked.has(a.id) ? 1 : 0))}</Text></Pressable>
         </View>
@@ -350,7 +393,7 @@ function ActivityScreen(p: any) {
       <View style={[s.coverBig, { backgroundColor: a.color }]}><Text style={{ fontSize: 72 }}>{a.emoji}</Text></View>
       <Text style={s.h1}>{a.title}</Text>
       {isAiActivity(a) && <Text style={s.aiLabel}>{p.t('ai.label')} — {p.t('ai.note')}</Text>}
-      <Text style={s.muted}>{a.host}{a.price > 0 ? ` · ${p.t('common.paidMember')}` : ''} · {p.t('common.joinedCount', { n: formatNumber(p.lang, a.attendees) })} · ❤️ {formatNumber(p.lang, a.likes)}</Text>
+      <Pressable onPress={() => p.openHost(a.hostId)}><Text style={s.muted}>{a.host}{a.price > 0 ? ` · ${p.t('common.paidMember')}` : ''} · {p.t('common.joinedCount', { n: formatNumber(p.lang, a.attendees) })} · ❤️ {formatNumber(p.lang, a.likes)}</Text></Pressable>
       <View style={[s.row, { marginVertical: 12 }]}>
         {(['overview', 'discussion'] as const).map(t => (
           <Pressable key={t} style={[s.seg, tab === t && s.segOn]} onPress={() => setTab(t)}>
@@ -410,24 +453,55 @@ function ActivityScreen(p: any) {
   </View>);
 }
 
+function VoiceNote({ uri, durationMs, t }: { uri?: string; durationMs?: number; t: TFunction }) {
+  const player = useAudioPlayer(uri ? { uri } : null);
+  const status = useAudioPlayerStatus(player);
+  if (!uri) return <Text style={s.body}>🎙 {t('room.voiceNote', { duration: formatDuration(durationMs) })}</Text>;
+  return (<View style={s.row}>
+    <Pressable style={s.pill} onPress={() => { if (status.playing) player.pause(); else { if (status.didJustFinish) player.seekTo(0); player.play(); } }}>
+      <Text style={s.pillText}>{t(status.playing ? 'room.pause' : 'room.play')}</Text></Pressable>
+    <Text style={s.muted}>🎙 {formatDuration(durationMs ?? (status.duration ? status.duration * 1000 : undefined))}</Text>
+  </View>);
+}
+
 function Room(p: any) {
   const [draft, setDraft] = useState('');
   const [spamNote, setSpamNote] = useState('');
+  const [attachNote, setAttachNote] = useState('');
   const [started, setStarted] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [allowAV, setAllowAV] = useState(true);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
   const [checkedIn, setCheckedIn] = useState(false);
   const [presence, setPresence] = useState<string[]>([]);
   const [token, setToken] = useState<ClassroomToken | undefined>();
+  const [now, setNow] = useState(() => new Date());
+  const [reflectionDraft, setReflectionDraft] = useState(p.reflection ?? '');
+  const [reflectionSaved, setReflectionSaved] = useState(false);
   const cfg = useMemo(() => mediaConfig(process.env), []);
   const [mediaStatus, setMediaStatus] = useState<MediaStatus>(cfg.mode === 'live' ? 'connecting' : 'preview');
   const [mediaNote, setMediaNote] = useState(cfg.mode === 'live' ? p.t('room.connecting') : cfg.reason);
   const a: Activity = p.a;
   const isHost = !!a.mine;
+  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, directory: 'document' });
+  const recorderState = useAudioRecorderState(recorder, 250);
 
-  // Live media: fetch a joined/host-only token from the backend. Any
-  // failure (no keys, no server, Expo Go) keeps the local preview below.
+  useEffect(() => { const id = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(id); }, []);
+  const times = useMemo(() => sessionTimesForToday(a, p.timezone ?? 'America/Vancouver', now),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [a.id, a.timeLabel, a.minutes, p.timezone, now.getDate()]);
+  const life = sessionLifecycle({ activity: a, now, startsAt: times.startsAt, endsAt: times.endsAt,
+    checkedIn, hostPresent: isHost || started, manuallyStarted: started, manuallyEnded: ended });
+  const lifeText = life.state === 'live' ? p.t('life.live', { time: formatCountdown(life.msUntilEnd) })
+    : life.state === 'late-grace' ? p.t('life.lateGrace', { time: formatCountdown(life.msUntilEnd + 5 * 60_000) })
+    : life.state === 'host-no-show' ? p.t('life.hostNoShow')
+    : life.state === 'checkin-open' ? p.t('life.checkinOpen', { time: formatCountdown(life.msUntilStart) })
+    : life.state === 'lobby' ? p.t('life.lobby', { time: formatCountdown(life.msUntilStart) })
+    : life.state === 'upcoming' ? p.t('life.upcoming', { time: formatCountdown(life.msUntilStart) })
+    : life.state === 'series-complete' ? p.t('life.seriesComplete')
+    : life.state === 'missed' ? p.t('life.missed') : p.t('life.ended');
+
   useEffect(() => {
     if (cfg.mode !== 'live') return;
     let cancelled = false;
@@ -437,31 +511,73 @@ function Room(p: any) {
     return () => { cancelled = true; };
   }, [a.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const doCheckin = () => {
+    if (checkedIn) return;
+    setCheckedIn(true);
+    const day = a.currentDay ?? 1;
+    p.track(day === 1 ? 'day1_checkin' : 'session_checkin', a.id, day);
+    if ((a.doneDays ?? 0) + 1 >= a.days) p.track('series_completion', a.id, day);
+    autoCheckin(a.id, day);
+  };
   const startSession = () => {
-    const next = !started;
-    setStarted(next);
-    if (shouldAutoCheckin({ started: next, present: true, alreadyCheckedIn: checkedIn })) {
-      setCheckedIn(true);
-      const day = a.currentDay ?? 1;
-      p.track(day === 1 ? 'day1_checkin' : 'session_checkin', a.id, day);
-      if ((a.doneDays ?? 0) + 1 >= a.days) p.track('series_completion', a.id, day);
-      autoCheckin(a.id, day);
-    }
+    if (started) { setStarted(false); setEnded(true); return; }
+    setEnded(false); setStarted(true);
+    if (shouldAutoCheckin({ started: true, present: true, alreadyCheckedIn: checkedIn })) doCheckin();
   };
   const toggleAllowAV = () => {
-    const next = !allowAV;
-    setAllowAV(next);
-    if (isHost) setAttendeeAv(a.id, next); // server grants + live room update
+    const next = !allowAV; setAllowAV(next);
+    if (isHost) setAttendeeAv(a.id, next);
   };
-  const send = (kind: ChatMsg['kind'], text: string) => {
-    p.setChat([...p.chat, { id: Date.now() + '', from: 'You', authorId: 'me', text, kind, at: Date.now() }]);
-    postRoomMessage(a.id, text, kind); // texting/pictures/voice always allowed
+  const send = (kind: ChatMsg['kind'], text: string, attachment?: Attachment) => {
+    const stored = attachmentForStorage(attachment);
+    p.setChat([...p.chat, { id: Date.now() + '', from: 'You', authorId: 'me', text, kind, at: Date.now(), attachment: stored }]);
+    postRoomMessage(a.id, text, kind, attachment); // texting/pictures/voice always allowed
+  };
+  const attachPicture = async (source: 'library' | 'camera') => {
+    try {
+      const perm = source === 'camera'
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) { setAttachNote(p.t('room.permissionDenied')); return; }
+      const result = source === 'camera'
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7, base64: true })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, base64: true });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const attachment: Attachment = {
+        uri: asset.uri, mimeType: asset.mimeType ?? 'image/jpeg', fileName: asset.fileName ?? undefined,
+        fileSize: asset.fileSize ?? undefined, width: asset.width, height: asset.height,
+        dataUrl: asset.base64 ? `data:${asset.mimeType ?? 'image/jpeg'};base64,${asset.base64}` : undefined,
+      };
+      if (!validateAttachment('picture', attachment).ok) { setAttachNote(p.t('room.attachFailed')); return; }
+      setAttachNote(''); send('picture', p.t('room.picture'), attachment);
+    } catch { setAttachNote(p.t('room.attachFailed')); }
+  };
+  const toggleRecord = async () => {
+    try {
+      if (recorderState.isRecording) {
+        const durationMs = recorderState.durationMillis;
+        await recorder.stop();
+        const uri = recorder.uri ?? undefined;
+        if (!uri) { setAttachNote(p.t('room.attachFailed')); return; }
+        const attachment: Attachment = { uri, mimeType: 'audio/m4a', durationMs };
+        if (!validateAttachment('voice', attachment).ok) { setAttachNote(p.t('room.attachFailed')); return; }
+        setAttachNote(''); send('voice', p.t('room.voiceNote', { duration: formatDuration(durationMs) }), attachment);
+        return;
+      }
+      const perm = await AudioModule.requestRecordingPermissionsAsync();
+      if (!perm.granted) { setAttachNote(p.t('room.permissionDenied')); return; }
+      await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+    } catch { setAttachNote(p.t('room.attachFailed')); }
   };
   const previewStage = (<>
     <View style={[s.stage, { backgroundColor: a.color }]}>
       <Text style={{ fontSize: 64 }}>{a.emoji}</Text>
-      <Text style={{ fontWeight: '800', color: T.ink }}>{a.host} · {p.t(a.guidance === 'video' ? 'room.liveVideo' : a.guidance === 'audio' ? 'room.audioGuide' : 'room.instructions')}</Text>
-      <Text style={s.muted}>{started ? p.t('room.liveNow', { min: a.minutes }) : p.t('room.lobby')}</Text>
+      <Pressable onPress={() => p.openHost(a.hostId)}>
+        <Text style={{ fontWeight: '800', color: T.ink }}>{a.host} · {p.t(a.guidance === 'video' ? 'room.liveVideo' : a.guidance === 'audio' ? 'room.audioGuide' : 'room.instructions')}</Text></Pressable>
+      <Text style={{ fontWeight: '900', color: T.ink, fontSize: 17 }}>{lifeText}</Text>
       <Text style={s.muted}>{p.t('room.todayGuidance')}: {guidanceForDay(a).title}</Text>
       <Text style={s.muted}>{guidanceForDay(a).instructions}</Text>
       {guidanceForDay(a).mediaUrl ? <Text style={s.muted}>{p.t('room.guidanceMedia', { url: guidanceForDay(a).mediaUrl })}</Text> : null}
@@ -469,22 +585,22 @@ function Room(p: any) {
     </View>
     <View style={s.tiles}>{['Ana', 'Ben', 'Cho', 'Dee', 'Eli', 'Fay'].map(n => (
       <View key={n} style={s.tile}><Text style={{ fontSize: 22 }}>🙂</Text>
-        <Text style={s.muted}>{n}{started ? ` · ${p.t('room.online')}` : ''}</Text></View>))}</View>
+        <Text style={s.muted}>{n}{life.isLive ? ` · ${p.t('room.online')}` : ''}</Text></View>))}</View>
   </>);
   return (<View style={{ flex: 1 }}>
     <ScrollView contentContainerStyle={s.page}>
       <View style={[s.row, { justifyContent: 'space-between' }]}>
         <Pressable onPress={p.back}><Text style={s.back}>‹ {a.title}</Text></Pressable>
         <View style={s.row}>
-          <Pressable style={s.pill} onPress={() => {}}><Text style={s.pillText}>💬 2</Text></Pressable>
+          <Pressable style={s.pill} onPress={() => {}}><Text style={s.pillText}>💬 {p.chat.length}</Text></Pressable>
           <Pressable style={s.badgeMini} onPress={p.badge}>
             <Text style={{ fontSize: 20 }}>{a.emoji}</Text>
-            <Text style={s.badgeMiniText}>🏅 {a.doneDays ?? 0}/{a.days}</Text>
+            <Text style={s.badgeMiniText}>🏅 {(a.doneDays ?? 0) + (checkedIn ? 1 : 0)}/{a.days}</Text>
           </Pressable>
         </View>
       </View>
       <Text style={s.muted}>
-        {mediaStatus === 'live' ? `${p.t('room.live', { n: presence.length })}${checkedIn ? ` · ${p.t('room.checkedIn')}` : ''}`
+        {lifeText} · {mediaStatus === 'live' ? `${p.t('room.live', { n: presence.length })}${checkedIn ? ` · ${p.t('room.checkedIn')}` : ''}`
           : mediaStatus === 'connecting' ? p.t('room.connecting')
           : `${p.t('room.preview')}${checkedIn ? ` · ${p.t('room.checkedIn')}` : ''}`}
       </Text>
@@ -497,25 +613,53 @@ function Room(p: any) {
       <View style={[s.row, { flexWrap: 'wrap' }]}>
         <Pressable style={s.redBtn} onPress={startSession}>
           <Text style={s.redBtnText}>{p.t(started ? 'room.finish' : isHost ? 'room.startHost' : 'room.startCheckin')}</Text></Pressable>
+        {life.canCheckIn && !checkedIn && <Pressable style={s.tealBtn} onPress={doCheckin}>
+          <Text style={s.redBtnText}>{p.t('room.checkedIn')}</Text></Pressable>}
         {isHost && <Pressable style={s.pill} onPress={toggleAllowAV}>
           <Text style={s.pillText}>{p.t('room.allowAV', { state: p.t(allowAV ? 'room.allowed' : 'room.disabled') })}</Text></Pressable>}
         <Pressable style={s.pill} onPress={() => setMicOn(!micOn)}><Text style={s.pillText}>{p.t(micOn ? 'room.micOn' : 'room.micOff')}</Text></Pressable>
         <Pressable style={s.pill} onPress={() => setCamOn(!camOn)}><Text style={s.pillText}>{p.t(camOn ? 'room.camOn' : 'room.camOff')}</Text></Pressable>
         <Text style={s.muted}>{p.t('room.textAlways')}</Text>
       </View>
+      {life.isEnded && (<View style={s.hero}>
+        <Text style={s.heroTitle}>{life.state === 'series-complete' ? p.t('life.seriesComplete') : life.state === 'missed' ? p.t('life.missed') : p.t('life.ended')}</Text>
+        {checkedIn && <Text style={s.body}>{p.t('life.badgeConfirmed', { day: life.day })}</Text>}
+        {life.nextDay && <Text style={s.muted}>{p.t('life.nextSession', { day: life.nextDay, days: life.days, time: formatTimeLabel(p.lang, a.timeLabel, p.timezone) })}</Text>}
+        <TextInput style={[s.input, { marginVertical: 8 }]} value={reflectionDraft}
+          onChangeText={(v: string) => { setReflectionDraft(v); setReflectionSaved(false); }}
+          placeholder={p.t('life.reflection')} />
+        <View style={[s.row, { flexWrap: 'wrap' }]}>
+          <Pressable style={s.pill} onPress={() => { p.saveReflection(reflectionDraft); setReflectionSaved(true); }}>
+            <Text style={s.pillText}>{p.t(reflectionSaved ? 'life.reflectionSaved' : 'life.saveReflection')}</Text></Pressable>
+          <Pressable style={s.redBtn} onPress={p.shareBadge}><Text style={s.redBtnText}>{p.t('life.shareBadge')}</Text></Pressable>
+          {life.seriesComplete && isHost && <Pressable style={s.pill} onPress={p.runAgain}><Text style={s.pillText}>{p.t('life.runAgain')}</Text></Pressable>}
+          {life.seriesComplete && !isHost && <Pressable style={s.pill} onPress={p.rejoin}><Text style={s.pillText}>{p.t('life.rejoin')}</Text></Pressable>}
+        </View>
+      </View>)}
       <Text style={s.h2}>{p.t('room.conversations')}</Text>
       {visibleAfterBlocks<ChatMsg>(p.chat.filter((x: ChatMsg) => !x.removed), p.blocked).map((m: ChatMsg) => (<View key={m.id} style={s.post}>
-        <Text style={{ fontWeight: '700', color: T.ink }}>{m.from}</Text><Text style={s.body}>{m.text}</Text>
+        <Text style={{ fontWeight: '700', color: T.ink }}>{m.from}</Text>
+        {m.kind === 'picture' && (m.attachment?.uri || m.attachment?.dataUrl)
+          ? <Image source={{ uri: m.attachment.dataUrl ?? m.attachment.uri }} style={s.chatImage} resizeMode="cover" />
+          : m.kind === 'voice'
+            ? <VoiceNote uri={m.attachment?.uri} durationMs={m.attachment?.durationMs} t={p.t} />
+            : <Text style={s.body}>{m.text}</Text>}
         <View style={[s.row, { flexWrap: 'wrap' }]}>
           <Pressable onPress={() => p.report('room_message', m.id, a.id)}><Text style={s.muted}>{p.t('mod.report')}</Text></Pressable>
           {m.authorId && m.authorId !== 'me' && <Pressable onPress={() => p.block(m.authorId)}><Text style={s.muted}>{p.t('mod.block')}</Text></Pressable>}
           {isHost && <Pressable onPress={() => p.setChat(p.chat.map((x: ChatMsg) => x.id === m.id ? { ...x, removed: true } : x))}><Text style={s.muted}>{p.t('mod.remove')}</Text></Pressable>}
         </View></View>))}
       {spamNote !== '' && <Text style={{ color: T.red, fontWeight: '700' }}>{spamNote}</Text>}
+      {attachNote !== '' && <Text style={{ color: T.red, fontWeight: '700' }}>{attachNote}</Text>}
+      <Text style={s.muted}>{p.t('room.recordingHint')}</Text>
     </ScrollView>
     <View style={[s.footer, s.row]}>
-      <Pressable onPress={() => send('picture', '[picture]')}><Text style={s.icon}>🖼</Text></Pressable>
-      <Pressable onPress={() => send('voice', '[voice note 0:08]')}><Text style={s.icon}>🎙</Text></Pressable>
+      <Pressable onPress={() => attachPicture('library')}><Text style={s.icon}>🖼</Text></Pressable>
+      <Pressable onPress={() => attachPicture('camera')}><Text style={s.icon}>📷</Text></Pressable>
+      <Pressable style={s.pill} onPress={toggleRecord}>
+        <Text style={s.pillText}>{recorderState.isRecording
+          ? p.t('room.stopRecord', { duration: formatDuration(recorderState.durationMillis) })
+          : p.t('room.record')}</Text></Pressable>
       <TextInput style={s.input} value={draft} onChangeText={setDraft} placeholder={p.t('room.placeholder')} />
       <Pressable style={s.redBtn} onPress={() => {
         const recent = p.chat.filter((x: ChatMsg) => x.authorId === 'me' && x.kind === 'text').map((x: ChatMsg) => ({ text: x.text, at: x.at ?? 0 }));
@@ -559,6 +703,32 @@ function BadgeScreen(p: any) {
       <Pressable style={s.pill} onPress={() => { p.track('badge_share', a.id, day); shareBadgeImage(a, day, 'story', p.lang); }}><Text style={s.pillText}>{p.t('badge.story')}</Text></Pressable>
       <Pressable style={s.pill} onPress={() => { p.track('badge_share', a.id, day); shareBadgeLink(a, p.lang); }}><Text style={s.pillText}>{p.t('badge.shareLink')}</Text></Pressable>
     </View>
+  </ScrollView>);
+}
+
+function HostProfileScreen(p: any) {
+  const profile = hostProfile(p.acts, p.hostId, p.analytics);
+  if (!profile) return (<ScrollView contentContainerStyle={s.page}>
+    <Pressable onPress={p.back}><Text style={s.back}>{p.t('common.back')}</Text></Pressable>
+    <Text style={s.body}>{p.t('hostPage.empty')}</Text></ScrollView>);
+  return (<ScrollView contentContainerStyle={s.page}>
+    <Pressable onPress={p.back}><Text style={s.back}>{p.t('common.back')}</Text></Pressable>
+    <View style={[s.coverBig, { backgroundColor: profile.series[0]?.color ?? T.chip }]}>
+      <Text style={{ fontSize: 64 }}>{profile.isAi ? '🤖' : '🙂'}</Text></View>
+    <Text style={s.h1}>{profile.name}</Text>
+    {profile.isAi && <Text style={s.aiLabel}>{p.t('ai.label')}</Text>}
+    {profile.paidMember && <Text style={s.muted}>{p.t('common.paidMember')}</Text>}
+    <Text style={s.body}>{p.t(profile.isAi ? 'hostPage.aiBio' : 'hostPage.bio')}</Text>
+    <Text style={s.muted}>{p.t('hostPage.stats', { attendees: formatNumber(p.lang, profile.totalAttendees), likes: formatNumber(p.lang, profile.totalLikes), completions: profile.completions, shares: profile.badgeShares })}</Text>
+    {!profile.mine && <Pressable style={[s.redBtn, { marginVertical: 12, alignSelf: 'flex-start' }]} onPress={p.onFollow}>
+      <Text style={s.redBtnText}>{p.t(p.following ? 'hostPage.following' : 'hostPage.follow')}</Text></Pressable>}
+    <Text style={s.h2}>{p.t('hostPage.series', { n: profile.series.length })}</Text>
+    {profile.series.length === 0 && <Text style={s.muted}>{p.t('hostPage.empty')}</Text>}
+    {profile.series.map((a: Activity) => (<Pressable key={a.id} style={s.listCard} onPress={() => p.open(a.id)}>
+      <Text style={{ fontSize: 30 }}>{a.emoji}</Text>
+      <View style={{ flex: 1 }}><Text style={s.cardTitle}>{a.title}</Text>
+        <Text style={s.muted}>{formatTimeLabel(p.lang, a.timeLabel)} · {p.t('explore.minDays', { min: a.minutes, days: a.days })} · {a.price === 0 ? p.t('common.free') : formatMoney(p.lang, a.price)}</Text></View>
+    </Pressable>))}
   </ScrollView>);
 }
 
@@ -660,7 +830,7 @@ function SimpleList(p: any) {
     {p.acts.map((a: Activity) => (<Pressable key={a.id} style={s.listCard} onPress={() => p.open(a.id)}>
       <Text style={{ fontSize: 30 }}>{a.emoji}</Text>
       <View style={{ flex: 1 }}><Text style={s.cardTitle}>{a.title}</Text>
-        <Text style={s.muted}>{a.host} · {formatTimeLabel(p.lang, a.timeLabel, p.timezone)}</Text></View></Pressable>))}
+        <Pressable onPress={() => p.openHost?.(a.hostId)}><Text style={s.muted}>{a.host} · {formatTimeLabel(p.lang, a.timeLabel, p.timezone)}</Text></Pressable></View></Pressable>))}
   </ScrollView>);
 }
 
@@ -694,6 +864,11 @@ function Me(p: any) {
     <Text style={s.body}>{p.t('me.tzNote', { tz: p.timezone })}</Text>
     <Pressable style={[s.pill, { alignSelf: 'flex-start', marginTop: 6 }]} onPress={p.replay}>
       <Text style={s.pillText}>{p.t('me.replayOnboarding')}</Text></Pressable>
+    <Text style={s.h2}>{p.t('remind.title')}</Text>
+    <Text style={s.muted}>{p.t('remind.note')}</Text>
+    <Pressable style={[s.pill, p.reminder && s.pillOn, { alignSelf: 'flex-start', marginTop: 8 }]} onPress={() => p.setReminder(!p.reminder)}>
+      <Text style={s.pillText}>{p.t(p.reminder ? 'remind.on' : 'remind.off')}</Text></Pressable>
+    {!!p.reminderNote && <Text style={s.muted}>{p.reminderNote}</Text>}
     <Text style={s.h2}>{p.t('me.membership')}</Text>
     <View style={s.row}>
       <Pressable style={[s.pill, p.membership === 'monthly' && s.pillOn]} onPress={() => p.setMembership('monthly')}>
@@ -858,6 +1033,7 @@ const s = StyleSheet.create({
   tabItem: { alignItems: 'center', minWidth: 62 },
   tabLabel: { fontSize: 12, color: T.muted },
   aiLabel: { color: '#7A5200', fontWeight: '800', fontSize: 12 },
+  chatImage: { width: '100%', height: 220, borderRadius: 12, marginVertical: 6, backgroundColor: T.chip },
   notice: { backgroundColor: '#FFF1C9', padding: 12, margin: 12, borderRadius: 12 },
   plus: { width: 58, height: 58, borderRadius: 29, backgroundColor: T.red, alignItems: 'center', justifyContent: 'center', marginTop: -26, elevation: 4 },
 });

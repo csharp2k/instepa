@@ -11,7 +11,9 @@
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.READ_MEDIA_IMAGES"
       ],
       "predictiveBackGestureEnabled": false,
       "versionCode": 1,
@@ -83,7 +85,32 @@
           ]
         }
       ],
-      "./plugins/withWindowsLongPaths.js"
+      "./plugins/withWindowsLongPaths.js",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow $(PRODUCT_NAME) to access your photos to send pictures in classroom conversations.",
+          "cameraPermission": "Allow $(PRODUCT_NAME) to access your camera to take classroom pictures.",
+          "microphonePermission": "Allow $(PRODUCT_NAME) to access your microphone for voice notes and live classrooms."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to access your microphone for voice notes and live classrooms.",
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#E4572E",
+          "defaultChannel": "instepa-routines",
+          "enableRemoteNotifications": false
+        }
+      ],
+      "expo-asset"
     ],
     "scheme": "instepa",
     "slug": "instepa",

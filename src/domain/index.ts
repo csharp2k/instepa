@@ -6,3 +6,8 @@ export * from './moderation';
 export * from './analytics';
 export * from './guidance';
 export * from './ai';
+export * from './discovery';
+export * from './lifecycle';
+export * from './hosts';
+export * from './attachments';
+export * from './reminders';

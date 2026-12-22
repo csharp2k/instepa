@@ -79,8 +79,9 @@ its own app — no Expo Go, no PC server needed.
 
 Best for daily development: full native modules (gesture handler +
 LiveKit classroom media), while JS still loads from your PC like Expo Go.
-LiveKit native code was added after the first standalone config, so
-**rebuild the dev/preview app once** (`eas build ...` or Android Studio
+LiveKit native code was added after the first standalone config, and
+`expo-image-picker` / `expo-audio` / `expo-notifications` were added
+later, so **rebuild the dev/preview app once** (`eas build ...` or Android Studio
 Run) before expecting live media; JS-only changes still reload instantly.
 
 ```bat
@@ -183,15 +184,15 @@ Data flows through a repository layer (`src/services/`), selected by env:
   `/analytics/summary` (funnel/aggregate), `/series/:id/guidance` +
   `/series/:id/duplicate`, badge images (cached, below) + share landing pages `GET /a/:id` / `GET /host/:id`
   (Open Graph/Twitter rich preview + deep-link Join CTA; below).
-- `tests/` — 66 vitest tests: scheduling/timezones/DST, refunds, badge
+- `tests/` — 82 vitest tests: scheduling/timezones/DST, refunds, badge
   truthfulness, earnings ($734.51), membership gating, LiveKit token
   gating/grants, media publish-plan logic, badge PNG/SVG/QR, Stripe
   signature + state machine, API end-to-end, i18n key/placeholder
-  completeness + Intl formatting, deep-link parse/build, landing HTML, Windows long-path plugin, moderation/spam, analytics funnel, AI starters/co-pilot, guidance plan/duplicate, badge cache.
+  completeness + Intl formatting, deep-link parse/build, landing HTML, Windows long-path plugin, moderation/spam, analytics funnel, AI starters/co-pilot, guidance plan/duplicate, badge cache, discovery search/ranking, session lifecycle, host profile, attachments, local reminder planning, search/host/attachment API.
 
 **Real vs stubbed:** domain logic, local API, token signing, webhook state
-machine, reminder math, classroom media client, and badge PNG/SVG are
-real. Still needing accounts: LiveKit Cloud keys (below), Supabase
+machine, reminder math + on-device local notifications, classroom media
+client, picture/voice attachments, and badge PNG/SVG are real. Still needing accounts: LiveKit Cloud keys (below), Supabase
 project/auth, Stripe account/Connect payouts, push/email delivery,
 badge cache storage hosting (local cache built), app-store billing decision for membership.
 
@@ -306,6 +307,29 @@ falling back to text + link share when no backend is configured.
 - **Badge render caching**: backend caches PNG/SVG by params hash
   (memory + optional `BADGE_CACHE_DIR` disk), `ETag`/`304`,
   `Cache-Control: public, max-age=86400, immutable`, `x-badge-cache`.
+- **Classroom attachments (real)**: picture attach via
+  `expo-image-picker` (library + camera, localized permission feedback,
+  inline preview), voice notes via `expo-audio` recording (document
+  directory) + playback with duration; metadata (+ capped data URL for
+  pictures) sent to backend room messages, validated server-side
+  (413 oversized); graceful fallback on web/Expo Go.
+- **Session lifecycle**: live 1-second countdown/timer in classroom,
+  lobby / check-in-open / live / late-grace / host-no-show self-led /
+  ended / missed / series-complete states (`src/domain/lifecycle.ts`,
+  unit-tested), time's-up panel with badge confirmed, saved reflection
+  (persisted), share badge, next-session note, run-again/rejoin.
+- **Search & discovery**: Explore search filters title/host/keywords
+  (cross-language keyword aware), category chips (meditation/yoga/
+  jogging/reading/no-scroll/walking), sort by starting soon / likes /
+  attendees / new, localized empty state; backend
+  `GET /activities?q=&category=&sort=`.
+- **Host profile page**: tap host on cards/activity/classroom/lists →
+  bio, ◆ paid-member / 🤖 AI label, their series, follow/unfollow,
+  analytics stats; backend `GET /hosts/:id`; host deep links land here.
+- **Local reminders**: on-device notifications via `expo-notifications`
+  (no push server, remote notifications disabled in config), T-10
+  attendee / T-15 host for today+tomorrow, permission flow, Me toggle
+  + scheduled count, localized bodies; graceful unsupported fallback.
 - Bottom bar: Explore · Host · **big red +** · Following · Joining.
 
 ## Architecture (app → cloud)
@@ -349,7 +373,7 @@ Expo app (React Native + TypeScript)
    web signup).
 5. Host badge cache in object storage (local cache built); host the share landing pages on the
    registered domain (rich previews already generated locally).
-6. Push/email reminders. (Moderation, AI starter hosts + co-pilot, and
+6. Push/email reminders beyond on-device local notifications. (Moderation, AI starter hosts + co-pilot, and
    local analytics are built; production still needs real accounts,
    human review operations, and a real AI provider if/when wanted.)
 7. Tests (payments, time zones, permissions), security review, store launch.

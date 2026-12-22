@@ -19,6 +19,8 @@ export interface AppState {
   blockedUsers: string[]; // authorIds/names hidden locally
   reports: Report[];
   analytics: AnalyticsEvent[]; // local event log, no third-party SDK
+  reflections: Record<string, string>; // activityId:day -> saved reflection
+  remindersEnabled: boolean; // on-device local notifications
 }
 
 export interface OnboardingState {

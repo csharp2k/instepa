@@ -42,8 +42,8 @@ export async function autoCheckin(activityId: string, day: number) {
   return post('/checkins', { activityId, day }).catch(() => undefined);
 }
 
-export async function postRoomMessage(activityId: string, text: string, kind: 'text' | 'picture' | 'voice') {
-  return post(`/series/${activityId}/room/messages`, { text, kind }).catch(() => undefined);
+export async function postRoomMessage(activityId: string, text: string, kind: 'text' | 'picture' | 'voice', attachment?: import('../types').Attachment) {
+  return post(`/series/${activityId}/room/messages`, { text, kind, attachment }).catch(() => undefined);
 }
 
 export function badgePngUrl(activityId: string, format: 'square' | 'story' = 'square', day?: number): string | undefined {

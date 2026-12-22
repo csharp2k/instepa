@@ -33,5 +33,9 @@ export interface Activity {
   guidancePlan?: GuidanceDay[]; // per-session host guidance, day 1..N
 }
 
-export interface ChatMsg { id: string; from: string; authorId?: string; text: string; kind: 'text' | 'picture' | 'voice'; removed?: boolean; at?: number; }
+export interface Attachment {
+  uri?: string; dataUrl?: string; mimeType?: string; fileName?: string; fileSize?: number;
+  width?: number; height?: number; durationMs?: number;
+}
+export interface ChatMsg { id: string; from: string; authorId?: string; text: string; kind: 'text' | 'picture' | 'voice'; removed?: boolean; at?: number; attachment?: Attachment; }
 export interface Post { id: string; from: string; authorId?: string; text: string; likes: number; host?: boolean; removed?: boolean; at?: number; }

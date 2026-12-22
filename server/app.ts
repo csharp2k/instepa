@@ -3,6 +3,9 @@ import { badgeProgress, validateSeriesPricing } from '../src/domain/rules';
 import { makeReport, spamCheck, visibleAfterBlocks, hostQueue, type ReportTargetKind } from '../src/domain/moderation';
 import { aggregate, makeEvent, seriesFunnel, ANALYTICS_KINDS, type AnalyticsEventKind } from '../src/domain/analytics';
 import { duplicateActivity, normalizeGuidancePlan } from '../src/domain/guidance';
+import { validateAttachment } from '../src/domain/attachments';
+import { searchActivities, rankActivities, type Category, type SortMode } from '../src/domain/discovery';
+import { hostProfile } from '../src/domain/hosts';
 import { materializeSessions } from '../src/domain/schedule';
 import type { Activity } from '../src/types';
 import type { BadgeFormat } from './badge-image';
@@ -44,7 +47,19 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
     return send(res, 200, { user, token: `local-${userId}` }); // stub token; prod = Supabase Auth
   }
 
-  if (method === 'GET' && path === '/activities') return send(res, 200, { activities: store.activities });
+  if (method === 'GET' && path === '/activities') {
+    const q = url.searchParams.get('q') ?? '';
+    const category = (url.searchParams.get('category') ?? 'all') as Category;
+    const sort = (url.searchParams.get('sort') ?? 'foryou') as SortMode;
+    const activities = rankActivities(searchActivities(store.activities, q, category), sort);
+    return send(res, 200, { activities });
+  }
+  const hostApi = path.match(/^\/hosts\/([^/]+)$/);
+  if (method === 'GET' && hostApi) {
+    const profile = hostProfile(store.activities, decodeURIComponent(hostApi[1]), store.analytics);
+    if (!profile) return send(res, 404, { error: 'Host not found' });
+    return send(res, 200, { host: profile });
+  }
 
   if (method === 'POST' && path === '/series') {
     const user = store.users.get(userId)!;
@@ -132,7 +147,19 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
         const verdict = spamCheck(text, recent);
         if (!verdict.ok) return send(res, 422, { error: 'spam', reason: verdict.reason });
       }
-      const msg = { id: `c${Date.now()}`, from: store.users.get(userId)!.name, authorId: userId, text, kind, at: Date.now() };
+      let attachment;
+      if (kind === 'picture' || kind === 'voice') {
+        attachment = json.attachment && typeof json.attachment === 'object' ? {
+          uri: typeof json.attachment.uri === 'string' ? json.attachment.uri.slice(0, 2048) : undefined,
+          dataUrl: typeof json.attachment.dataUrl === 'string' ? json.attachment.dataUrl : undefined,
+          mimeType: json.attachment.mimeType, fileName: json.attachment.fileName,
+          fileSize: json.attachment.fileSize, width: json.attachment.width,
+          height: json.attachment.height, durationMs: json.attachment.durationMs,
+        } : undefined;
+        if (attachment && !validateAttachment(kind, attachment).ok)
+          return send(res, 413, { error: 'Attachment too large or invalid' });
+      }
+      const msg = { id: `c${Date.now()}`, from: store.users.get(userId)!.name, authorId: userId, text, kind, at: Date.now(), attachment };
       store.roomMessages.set(a.id, [...(store.roomMessages.get(a.id) ?? []), msg]);
       return send(res, 201, msg);
     }

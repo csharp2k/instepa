@@ -23,7 +23,7 @@ export function seedState(): AppState {
     liked: [], membership: 'monthly', lang: 'en', timezone: 'America/Vancouver',
     chat: SEED_CHAT, posts: SEED_POSTS, checkinDays,
     onboarding: { done: false, interests: [] }, profile: { name: '', email: '' },
-    blockedUsers: [], reports: [], analytics: [],
+    blockedUsers: [], reports: [], analytics: [], reflections: {}, remindersEnabled: true,
   };
 }
 
@@ -34,7 +34,7 @@ export class LocalRepository implements Repository {
 
   async load(): Promise<AppState> {
     const raw = await storageGet();
-    if (raw) { try { const parsed = JSON.parse(raw); this.state = { ...seedState(), ...parsed, blockedUsers: parsed.blockedUsers ?? [], reports: parsed.reports ?? [], analytics: parsed.analytics ?? [] }; } catch { /* keep seed */ } }
+    if (raw) { try { const parsed = JSON.parse(raw); this.state = { ...seedState(), ...parsed, blockedUsers: parsed.blockedUsers ?? [], reports: parsed.reports ?? [], analytics: parsed.analytics ?? [], reflections: parsed.reflections ?? {}, remindersEnabled: parsed.remindersEnabled ?? true }; } catch { /* keep seed */ } }
     return this.state;
   }
   async save(state: AppState): Promise<void> {
