@@ -158,19 +158,22 @@ Data flows through a repository layer (`src/services/`), selected by env:
   room via LiveKit RoomService when configured), `/stripe/webhook` (real
   signature check when `STRIPE_WEBHOOK_SECRET` set; payment/membership/
   refund state machine, idempotent), `/reminders/due` (T-15 host / T-10
-  attendee, localized), badge images + share landing pages `GET /a/:id` / `GET /host/:id`
+  attendee, localized), `/moderation/report|block|queue` +
+  `/series/:id/moderation/remove` (host-only), `/analytics/events` +
+  `/analytics/summary` (funnel/aggregate), `/series/:id/guidance` +
+  `/series/:id/duplicate`, badge images (cached, below) + share landing pages `GET /a/:id` / `GET /host/:id`
   (Open Graph/Twitter rich preview + deep-link Join CTA; below).
-- `tests/` — 54 vitest tests: scheduling/timezones/DST, refunds, badge
+- `tests/` — 66 vitest tests: scheduling/timezones/DST, refunds, badge
   truthfulness, earnings ($734.51), membership gating, LiveKit token
   gating/grants, media publish-plan logic, badge PNG/SVG/QR, Stripe
   signature + state machine, API end-to-end, i18n key/placeholder
-  completeness + Intl formatting, deep-link parse/build, landing HTML, Windows long-path plugin.
+  completeness + Intl formatting, deep-link parse/build, landing HTML, Windows long-path plugin, moderation/spam, analytics funnel, AI starters/co-pilot, guidance plan/duplicate, badge cache.
 
 **Real vs stubbed:** domain logic, local API, token signing, webhook state
 machine, reminder math, classroom media client, and badge PNG/SVG are
 real. Still needing accounts: LiveKit Cloud keys (below), Supabase
 project/auth, Stripe account/Connect payouts, push/email delivery,
-badge render caching/storage, app-store billing decision for membership.
+badge cache storage hosting (local cache built), app-store billing decision for membership.
 
 ## Classroom media (LiveKit) + badge images
 
@@ -260,6 +263,29 @@ falling back to text + link share when no backend is configured.
   interests, optional name/email with guest mode (no account created),
   lands on Explore with a suggested first routine; skippable, persisted,
   replayable from Me.
+- **Moderation & safety**: report activity/host/discussion post/room
+  message, block user (hides their content locally + server-side),
+  host removes discussion/room content in own activity, spam screening
+  (links/repetition/rate/shouting) with localized feedback in app +
+  422 from backend, host moderation queue in Host tab.
+- **Analytics (local, no third-party SDK)**: event log (join, day-1
+  check-in, session check-in, series completion, badge share, repeat
+  join, host create, membership intent), host per-series funnel +
+  next-series idea in Host tab, own routine stats in Me,
+  `/analytics/events` + `/analytics/summary` on the backend.
+- **AI starter hosts + co-pilot (local templates, no AI API)**: clearly
+  labelled 🤖 AI starter series in all 6 languages filling Explore gaps
+  (never presented as human; `aiHost` flag + label on card/detail),
+  co-pilot title/description/cover suggestions from template + keywords
+  in Start, share-post copy in the activity's language, next-series
+  suggestion after completion.
+- **Per-day host guidance**: Start form guidance-plan editor (day 1..N
+  title/instructions/audio-video link), classroom shows today's
+  guidance + media link, Duplicate/run-again in Host carries the plan,
+  backend `GET/POST /series/:id/guidance` + `/duplicate` (host-only).
+- **Badge render caching**: backend caches PNG/SVG by params hash
+  (memory + optional `BADGE_CACHE_DIR` disk), `ETag`/`304`,
+  `Cache-Control: public, max-age=86400, immutable`, `x-badge-cache`.
 - Bottom bar: Explore · Host · **big red +** · Following · Joining.
 
 ## Architecture (app → cloud)
@@ -275,6 +301,10 @@ Expo app (React Native + TypeScript)
 - `App.tsx` — screens + local state (state-based navigation for MVP speed;
   migrate to Expo Router when routes/deep links are needed).
 - `src/data.ts` — sample activities/templates; `src/types.ts`, `src/theme.ts`.
+- `supabase/migrations/0002_moderation_analytics_guidance.sql` — reports,
+  blocks, soft-remove columns, analytics_events, session_guidance,
+  is_ai/is_ai_starter flags, badge_render_cache, with RLS (host queue,
+  host remove, own blocks/analytics, host series analytics).
 - `supabase/migrations/0001_init.sql` — full schema: profiles, host
   memberships, series, sessions (UTC-materialized, one LiveKit room each),
   enrollments, **per-day checkins**, room messages, discussion, badges
@@ -297,11 +327,11 @@ Expo app (React Native + TypeScript)
 4. Stripe Connect host onboarding + payouts; membership billing — **check
    app-store billing rules first** (digital subscription may require IAP or
    web signup).
-5. Cache badge renders in storage; host the share landing pages on the
+5. Host badge cache in object storage (local cache built); host the share landing pages on the
    registered domain (rich previews already generated locally).
-6. Push/email reminders, moderation,
-   AI starter hosts + host co-pilot, analytics (join→day-1, completion,
-   badge share, repeat join, host pay).
+6. Push/email reminders. (Moderation, AI starter hosts + co-pilot, and
+   local analytics are built; production still needs real accounts,
+   human review operations, and a real AI provider if/when wanted.)
 7. Tests (payments, time zones, permissions), security review, store launch.
 
 Cloud cost shape at MVP scale: ~$75–150/month + payment processing.

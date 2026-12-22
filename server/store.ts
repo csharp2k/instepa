@@ -1,6 +1,8 @@
 import { ACTIVITIES, SEED_CHAT, SEED_POSTS } from '../src/data';
 import type { Activity, ChatMsg, Post } from '../src/types';
 import type { Membership } from '../src/domain/rules';
+import type { Report } from '../src/domain/moderation';
+import type { AnalyticsEvent } from '../src/domain/analytics';
 
 export type PaymentStatus = 'free' | 'trial_first_free' | 'paid' | 'refunded' | 'partial_refund';
 export interface Enrollment { activityId: string; userId: string; status: 'joined' | 'exited'; paymentStatus: PaymentStatus; }
@@ -22,6 +24,9 @@ export class Store {
   processedStripeEvents = new Set<string>();
   /** Host classroom controls per activity (attendee AV on/off). */
   roomControls = new Map<string, { attendeeAvAllowed: boolean }>();
+  reports: Report[] = [];
+  blocks = new Map<string, Set<string>>(); // userId -> blocked authorIds
+  analytics: AnalyticsEvent[] = [];
   payments: { id: string; userId: string; activityId?: string; amount: number; kind: string; at: string }[] = [];
 
   activity(id: string) { return this.activities.find(a => a.id === id); }

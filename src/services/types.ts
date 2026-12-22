@@ -1,5 +1,7 @@
 import type { Activity, ChatMsg, Lang, Post } from '../types';
 import type { Membership } from '../domain/rules';
+import type { Report } from '../domain/moderation';
+import type { AnalyticsEvent } from '../domain/analytics';
 
 export interface AppState {
   activities: Activity[];
@@ -14,6 +16,9 @@ export interface AppState {
   checkinDays: Record<string, number[]>; // activityId -> earned day numbers (badge retained after Exit)
   onboarding: OnboardingState;
   profile: { name: string; email: string }; // local-only until accounts exist
+  blockedUsers: string[]; // authorIds/names hidden locally
+  reports: Report[];
+  analytics: AnalyticsEvent[]; // local event log, no third-party SDK
 }
 
 export interface OnboardingState {

@@ -1,8 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { badgeProgress, validateSeriesPricing } from '../src/domain/rules';
+import { makeReport, spamCheck, visibleAfterBlocks, hostQueue, type ReportTargetKind } from '../src/domain/moderation';
+import { aggregate, makeEvent, seriesFunnel, ANALYTICS_KINDS, type AnalyticsEventKind } from '../src/domain/analytics';
+import { duplicateActivity, normalizeGuidancePlan } from '../src/domain/guidance';
 import { materializeSessions } from '../src/domain/schedule';
 import type { Activity } from '../src/types';
-import { generateBadgePng, generateBadgeSvg, type BadgeFormat } from './badge-image';
+import type { BadgeFormat } from './badge-image';
+import { badgeCache, BADGE_CACHE_HEADERS } from './badge-cache';
 import { issueClassroomToken, livekitRoomService, roomName } from './livekit-token';
 import { dueReminders } from './reminders';
 import { activityLandingHtml, hostLandingHtml } from './landing';
@@ -54,8 +58,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
       guidance: json.guidance ?? 'audio', attendees: 0, likes: 0,
       description: json.description ?? '', instructions: json.instructions ?? '',
       mine: userId === 'me', doneDays: 0, currentDay: 1,
+      guidancePlan: normalizeGuidancePlan(json.guidancePlan, json.days ?? 7, json.instructions ?? ''),
     };
     store.activities.unshift(a);
+    store.analytics.push(makeEvent('host_create', userId, a.id));
     const sessions = materializeSessions(
       { startDate: json.startDate ?? new Date().toISOString().slice(0, 10), timeLabel: a.timeLabel, minutes: a.minutes, days: a.days, mode: a.mode, hostTimezone: user.timezone },
       user.timezone,
@@ -70,7 +76,9 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
       e = { activityId: a.id, userId, status: 'joined',
         paymentStatus: a.price === 0 ? 'free' : a.firstFree ? 'trial_first_free' : 'paid' };
       store.enrollments.push(e);
-    } else e.status = 'joined';
+    } else { const repeat = e.status === 'exited'; e.status = 'joined';
+      store.analytics.push(makeEvent(repeat ? 'repeat_join' : 'join', userId, a.id)); return send(res, 200, { enrollment: e }); }
+    store.analytics.push(makeEvent('join', userId, a.id));
     return send(res, 200, { enrollment: e });
   }
 
@@ -87,17 +95,25 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
     const a = mustActivity(store, json.activityId);
     if (!store.canEnterClassroom(a.id, userId)) return send(res, 403, { error: 'Join first' });
     const day = Number(json.day ?? a.currentDay ?? 1);
-    if (!store.checkins.some(c => c.activityId === a.id && c.userId === userId && c.day === day))
+    if (!store.checkins.some(c => c.activityId === a.id && c.userId === userId && c.day === day)) {
       store.checkins.push({ activityId: a.id, userId, day, at: new Date().toISOString() });
+      store.analytics.push(makeEvent(day === 1 ? 'day1_checkin' : 'session_checkin', userId, a.id, day));
+      if (store.checkinDays(a.id, userId).length >= a.days)
+        store.analytics.push(makeEvent('series_completion', userId, a.id, day));
+    }
     return send(res, 200, { progress: badgeProgress(store.checkinDays(a.id, userId), a.days, a.currentDay ?? day) });
   }
 
   const disc = path.match(/^\/series\/([^/]+)\/discussion$/);
   if (disc) {
     const a = mustActivity(store, disc[1]);
-    if (method === 'GET') return send(res, 200, { posts: store.discussion.get(a.id) ?? [] });
+    if (method === 'GET') return send(res, 200, { posts: visibleAfterBlocks((store.discussion.get(a.id) ?? []).filter(x => !x.removed), store.blocks.get(userId) ?? []) });
     if (method === 'POST') { // open to everyone, joined or not
-      const post = { id: `p${Date.now()}`, from: store.users.get(userId)!.name, text: String(json.text ?? ''), likes: 0, host: store.isHost(a.id, userId) };
+      const text = String(json.text ?? '');
+      const recent = (store.discussion.get(a.id) ?? []).filter(x => x.authorId === userId).map(x => ({ text: x.text, at: x.at ?? 0 }));
+      const verdict = spamCheck(text, recent);
+      if (!verdict.ok) return send(res, 422, { error: 'spam', reason: verdict.reason });
+      const post = { id: `p${Date.now()}`, from: store.users.get(userId)!.name, authorId: userId, text, likes: 0, host: store.isHost(a.id, userId), at: Date.now() };
       store.discussion.set(a.id, [...(store.discussion.get(a.id) ?? []), post]);
       return send(res, 201, post);
     }
@@ -108,9 +124,15 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
     const a = mustActivity(store, room[1]);
     if (!store.canEnterClassroom(a.id, userId))
       return send(res, 403, { error: 'Classroom is for joined attendees and the host' });
-    if (method === 'GET') return send(res, 200, { messages: store.roomMessages.get(a.id) ?? [] });
-    if (method === 'POST') { // texting/pictures/voice always allowed for members
-      const msg = { id: `c${Date.now()}`, from: store.users.get(userId)!.name, text: String(json.text ?? ''), kind: json.kind ?? 'text' };
+    if (method === 'GET') return send(res, 200, { messages: visibleAfterBlocks((store.roomMessages.get(a.id) ?? []).filter(x => !x.removed), store.blocks.get(userId) ?? []) });
+    if (method === 'POST') { // texting/pictures/voice always allowed for members (spam-screened text)
+      const text = String(json.text ?? ''); const kind = json.kind ?? 'text';
+      if (kind === 'text') {
+        const recent = (store.roomMessages.get(a.id) ?? []).filter(x => x.authorId === userId && x.kind === 'text').map(x => ({ text: x.text, at: x.at ?? 0 }));
+        const verdict = spamCheck(text, recent);
+        if (!verdict.ok) return send(res, 422, { error: 'spam', reason: verdict.reason });
+      }
+      const msg = { id: `c${Date.now()}`, from: store.users.get(userId)!.name, authorId: userId, text, kind, at: Date.now() };
       store.roomMessages.set(a.id, [...(store.roomMessages.get(a.id) ?? []), msg]);
       return send(res, 201, msg);
     }
@@ -169,12 +191,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
     const format: BadgeFormat = url.searchParams.get('format') === 'story' ? 'story' : 'square';
     const day = Number(url.searchParams.get('day') ?? a.currentDay ?? 1);
     const days = store.checkinDays(a.id, userId);
-    if (path.endsWith('.png')) {
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
-      return res.end(generateBadgePng(a, days, day, { format }));
-    }
-    res.writeHead(200, { 'content-type': 'image/svg+xml' });
-    return res.end(generateBadgeSvg(a, days, day, { format }));
+    return sendBadge(req, res, a, days, day, format, path.endsWith('.png') ? 'png' : 'svg');
   }
 
   const badge = path.match(/^\/series\/([^/]+)\/badge\.(svg|png)$/);
@@ -183,14 +200,77 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
     const format: BadgeFormat = url.searchParams.get('format') === 'story' ? 'story' : 'square';
     const day = Number(url.searchParams.get('day') ?? a.currentDay ?? 1);
     const days = store.checkinDays(a.id, userId);
-    if (badge[2] === 'png') {
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=300' });
-      return res.end(generateBadgePng(a, days, day, { format }));
-    }
-    res.writeHead(200, { 'content-type': 'image/svg+xml' });
-    return res.end(generateBadgeSvg(a, days, day, { format }));
+    return sendBadge(req, res, a, days, day, format, badge[2] as 'png' | 'svg');
   }
 
+
+
+  // --- Moderation & safety ---
+  if (method === 'POST' && path === '/moderation/report') {
+    const kinds: ReportTargetKind[] = ['activity', 'host', 'discussion_post', 'room_message'];
+    if (!kinds.includes(json.targetKind) || !json.targetId) return send(res, 400, { error: 'targetKind and targetId required' });
+    const report = makeReport({ reporterId: userId, targetKind: json.targetKind, targetId: String(json.targetId),
+      activityId: json.activityId, reason: json.reason ?? 'other', note: json.note });
+    store.reports.push(report);
+    return send(res, 201, { report });
+  }
+  if (method === 'POST' && path === '/moderation/block') {
+    const blockedId = String(json.blockedId ?? '');
+    if (!blockedId) return send(res, 400, { error: 'blockedId required' });
+    const set = store.blocks.get(userId) ?? new Set<string>();
+    if (json.unblock) set.delete(blockedId); else set.add(blockedId);
+    store.blocks.set(userId, set);
+    return send(res, 200, { blocked: [...set] });
+  }
+  if (method === 'GET' && path === '/moderation/queue') { // host: reports on own activities
+    const own = store.activities.filter(a => store.isHost(a.id, userId)).map(a => a.id);
+    return send(res, 200, { reports: hostQueue(store.reports, own) });
+  }
+  const modRemove = path.match(/^\/series\/([^/]+)\/moderation\/remove$/);
+  if (method === 'POST' && modRemove) { // host removes discussion post / room message in own activity
+    const a = mustActivity(store, modRemove[1]);
+    if (!store.isHost(a.id, userId)) return send(res, 403, { error: 'Only the host can remove content here' });
+    let removed = false;
+    for (const list of [store.discussion.get(a.id) ?? [], store.roomMessages.get(a.id) ?? []]) {
+      const item = list.find((x: any) => x.id === json.itemId);
+      if (item) { (item as any).removed = true; removed = true; }
+    }
+    for (const r of store.reports) if (r.targetId === json.itemId) r.status = 'actioned';
+    return send(res, removed ? 200 : 404, { removed });
+  }
+
+  // --- Analytics (local, no third-party SDK) ---
+  if (method === 'POST' && path === '/analytics/events') {
+    if (!ANALYTICS_KINDS.includes(json.kind)) return send(res, 400, { error: 'unknown event kind' });
+    const event = makeEvent(json.kind as AnalyticsEventKind, userId, json.activityId, json.day);
+    store.analytics.push(event);
+    return send(res, 201, { event });
+  }
+  if (method === 'GET' && path === '/analytics/summary') {
+    const activityId = url.searchParams.get('activityId');
+    return send(res, 200, activityId ? { funnel: seriesFunnel(store.analytics, activityId) } : aggregate(store.analytics));
+  }
+
+  // --- Host guidance plan + duplicate/run-again ---
+  const guidance = path.match(/^\/series\/([^/]+)\/guidance$/);
+  if (guidance) {
+    const a = mustActivity(store, guidance[1]);
+    if (method === 'GET') return send(res, 200, { guidancePlan: normalizeGuidancePlan(a.guidancePlan, a.days, a.instructions) });
+    if (method === 'POST') {
+      if (!store.isHost(a.id, userId)) return send(res, 403, { error: 'Only the host can edit the guidance plan' });
+      a.guidancePlan = normalizeGuidancePlan(json.guidancePlan, a.days, a.instructions);
+      return send(res, 200, { guidancePlan: a.guidancePlan });
+    }
+  }
+  const dup = path.match(/^\/series\/([^/]+)\/duplicate$/);
+  if (method === 'POST' && dup) {
+    const a = mustActivity(store, dup[1]);
+    if (!store.isHost(a.id, userId)) return send(res, 403, { error: 'Only the host can duplicate this series' });
+    const copy = duplicateActivity(a, `s${Date.now()}`);
+    store.activities.unshift(copy);
+    store.analytics.push(makeEvent('host_create', userId, copy.id));
+    return send(res, 201, copy);
+  }
 
   // Share landing pages (rich preview for social/email + deep-link CTA).
   const landing = path.match(/^\/a\/([^/]+)$/);
@@ -214,6 +294,12 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse) {
   return send(res, 404, { error: `No route ${method} ${path}` });
 }
 
+function sendBadge(req: IncomingMessage, res: ServerResponse, a: Activity, days: number[], day: number, format: BadgeFormat, kind: 'png' | 'svg') {
+  const cached = badgeCache.get(a, days, day, format, kind);
+  if (req.headers['if-none-match'] === cached.etag) { res.writeHead(304, { etag: cached.etag, ...BADGE_CACHE_HEADERS }); return res.end(); }
+  res.writeHead(200, { 'content-type': cached.contentType, etag: cached.etag, 'x-badge-cache': cached.hit ? 'hit' : 'miss', ...BADGE_CACHE_HEADERS });
+  return res.end(cached.body);
+}
 function mustActivity(store: Store, id: string): Activity {
   const a = store.activity(id);
   if (!a) throw Object.assign(new Error('Activity not found'), { status: 404 });

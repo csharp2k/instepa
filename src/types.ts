@@ -2,6 +2,10 @@ export type TimeMode = 'live' | 'local'; // Live together | In your time
 export type Guidance = 'video' | 'audio' | 'steps';
 export type Lang = 'en' | 'es' | 'zh' | 'ja' | 'fr' | 'ar';
 
+export interface GuidanceDay {
+  day: number; title: string; instructions: string; mediaUrl?: string; // audio/video link for that session
+}
+
 export interface Activity {
   id: string;
   title: string;
@@ -25,7 +29,9 @@ export interface Activity {
   doneDays?: number; // appearances so far (sample state)
   currentDay?: number;
   finished?: boolean;
+  aiHost?: boolean; // clearly-labelled AI starter host, never a human
+  guidancePlan?: GuidanceDay[]; // per-session host guidance, day 1..N
 }
 
-export interface ChatMsg { id: string; from: string; text: string; kind: 'text' | 'picture' | 'voice'; }
-export interface Post { id: string; from: string; text: string; likes: number; host?: boolean; }
+export interface ChatMsg { id: string; from: string; authorId?: string; text: string; kind: 'text' | 'picture' | 'voice'; removed?: boolean; at?: number; }
+export interface Post { id: string; from: string; authorId?: string; text: string; likes: number; host?: boolean; removed?: boolean; at?: number; }
