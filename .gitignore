@@ -1,44 +1,83 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+# Instepa .gitignore
+# Generated native folders (android/, ios/) are reproducible via
+# `npx expo prebuild` from app.json + config plugins, so they are not
+# committed. Lasting native changes belong in app.json or plugins/.
 
-# dependencies
+# Dependencies
 node_modules/
 
-# Expo
+# Expo / Metro
 .expo/
 dist/
 web-build/
 expo-env.d.ts
+.metro-health-check*
 
-# Native
-.kotlin/
-*.orig.*
+# Generated native projects (Continuous Native Generation)
+/android
+/ios
+
+# Android / Gradle build output (if native folders are ever committed)
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.cxx/
+captures/
+.externalNativeBuild/
+
+# iOS / Xcode build output
+Pods/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Signing keys & credentials — never commit
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
+*.pem
 *.mobileprovision
+credentials.json
+google-services.json
+GoogleService-Info.plist
+service-account*.json
 
-# Metro
-.metro-health-check*
+# Environment files (keep the template)
+.env
+.env.*
+!.env.example
 
-# debug
+# TypeScript / tests / coverage
+*.tsbuildinfo
+coverage/
+.nyc_output/
+
+# Runtime data & caches
+badge-cache/
+*.log
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+pnpm-debug.log*
 
-# macOS
+# Editor / IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
 .DS_Store
-*.pem
+Thumbs.db
+Desktop.ini
+.kotlin/
+*.orig.*
 
-# local env files
-.env*.local
-
-# typescript
-*.tsbuildinfo
-
-# generated native folders
-/ios
-/android
-
-.env
-dist/
+# Archives / local copies
+*.zip
